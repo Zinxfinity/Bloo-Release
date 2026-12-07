@@ -4,7 +4,7 @@ This is what changed in each version of the self-hosted release, newest first. I
 
 Each heading is the day I published that version here. If you're a few versions behind, read every section down to the one you're on, and do whatever its "Before you update" part asks. How to update is in `docs/README.md`.
 
-## Next update
+## 7 December 2026
 
 ### Before you update
 
