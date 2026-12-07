@@ -44,6 +44,7 @@ export default {
   name: 'rolepersist',
   aliases: ['persistrole', 'rp'],
   description: 'Give members their roles back when they leave and rejoin, for chosen members or chosen roles like @Muted.',
+  example: '{prefix}rolepersist add @Sam Kept muted if they rejoin\n{prefix}rolepersist info @Sam\n{prefix}rolepersist role add @Muted\n{prefix}rolepersist role list\n{prefix}rolepersist list',
   usage: '{prefix}rolepersist add @user [reason]\n{prefix}rolepersist remove @user\n{prefix}rolepersist list\n{prefix}rolepersist info @user\n{prefix}rolepersist role add @role [reason]\n{prefix}rolepersist role remove @role\n{prefix}rolepersist role list',
   category: 'moderation',
 

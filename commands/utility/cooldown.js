@@ -37,6 +37,7 @@ async function has(client, message, perm) {
 export default {
   name: 'cooldown',
   description: `Set the command cooldown (${COOLDOWN_MIN_S} to ${COOLDOWN_MAX_S} seconds) and how command spam is handled.`,
+  example: '{prefix}cooldown\n{prefix}cooldown 5\n{prefix}cooldown lift @Sam\n{prefix}cooldown staff exempt\n{prefix}cooldown reset',
   usage: `{prefix}cooldown [${COOLDOWN_MIN_S}-${COOLDOWN_MAX_S} | reset | lockout on|off | staff exempt|include | lift <@user> | paused]`,
   requiredPermission: Permissions.MANAGE_MESSAGES,
   internalAccess: true,

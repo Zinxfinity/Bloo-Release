@@ -11,7 +11,9 @@
 //    !appeal status               , show config
 //
 //  User flow: banned users DM the bot with:
-//    appeal <guild_id> <their reason>
+//    appeal                       , list the servers they can appeal to
+//    appeal <number> <reason>     , appeal to one from that list
+//    appeal <guild_id> <reason>   , still works, as the ban DM gives the ID
 //  (The bot's help command / ban message should tell them this.)
 //
 //  The handleAppealDM() export is called from the bot's messageCreate
@@ -22,43 +24,92 @@ import { EmbedBuilder } from '@fluxerjs/core';
 import { Embed, COLORS } from '../../config/embeds.js';
 import { Permissions } from '../../config/guildPermissions.js';
 import { clearPendingTempbans } from '../../handlers/warnSystem.js';
+import { isNotBannedError } from '../../utils/notBanned.js';
 import { isChannelInGuild } from '../../utils/channelGuard.js';
+import { isGuildBlocked } from '../../handlers/guildBlacklist.js';
 import {
   getAppealConfig, setAppealConfig,
   getLastAppeal, createAppeal, setAppealMessageId,
   getAppeal, getPendingAppeals, resolveAppeal,
+  findAppealableBans, forgetBanLookup,
 } from '../../handlers/appealSystem.js';
+import { explainFluxerError } from '../../utils/fluxerErrors.js';
+import { logAction } from '../../handlers/modLog.js';
+
+// Server names go into bold list lines, so markdown in a name can't break them.
+const escMd = t => String(t).replace(/[*_`~|\\>]/g, m => '\\' + m);
 
 // ── DM handler, called from messageCreate when channel.type === 'DM' ──
 export async function handleAppealDM(message, client) {
   if (message.author.bot) return;
 
   const content = message.content.trim();
-  if (!content.toLowerCase().startsWith('appeal ')) return;
+  const lower   = content.toLowerCase();
+  if (lower !== 'appeal' && !lower.startsWith('appeal ')) return;
 
-  // Format: appeal <guildId> <reason text>
-  const parts   = content.slice(7).trim().split(/\s+/);
-  const guildId = parts[0];
-  const reason  = parts.slice(1).join(' ').trim();
+  const userId = message.author.id;
+  const parts  = content.slice(6).trim().split(/\s+/).filter(Boolean);
+  const first  = parts[0] ?? '';
+  const reason = parts.slice(1).join(' ').trim();
+  const lookup = () => findAppealableBans(
+    userId,
+    id => client.rest.get(`/guilds/${id}/bans/${userId}`),
+    { nameOf: id => client.guilds.cache.get(id)?.name },
+  );
+  const howTo =
+    'Send `appeal` to see the servers you can appeal to, then:\n' +
+    '`appeal <number> <your reason>`\n\n' +
+    '**Example:**\n`appeal 1 I was banned for spam, but my account had been hacked and...`\n\n' +
+    'Your reason must be at least 10 characters. If you have the server\'s ID, `appeal <server id> <your reason>` works too.';
 
-  // Validate guildId is a snowflake (17-20 digits) before any DB hit
-  if (guildId && !/^\d{17,20}$/.test(guildId)) {
-    await message.reply({
-      embeds: [Embed.warning('Invalid Server ID').setDescription('The server ID must be a numeric Fluxer snowflake.').toJSON()],
-    }).catch(() => {});
+  // "appeal" or "appeal list": which servers can they appeal to?
+  if (!first || first.toLowerCase() === 'list') {
+    const bans = await lookup().catch(() => null);
+    if (!bans) {
+      await message.reply({ embeds: [Embed.warning('Try Again Soon').setDescription('I couldn\'t check your bans just now. Please try again in a few minutes.').toJSON()] }).catch(() => {});
+      return;
+    }
+    if (!bans.length) {
+      await message.reply({ embeds: [Embed.info(
+        'I couldn\'t find a ban from any server that takes appeals through me. If a server doesn\'t use Bloo for appeals, you\'ll need to contact its staff another way.',
+        'No Appeals Found',
+      ).toJSON()] }).catch(() => {});
+      return;
+    }
+    await message.reply({ embeds: [Embed.info(
+      'You\'re banned from these servers, and they take appeals through me:\n\n' +
+      bans.slice(0, 25).map((b, i) => `**${i + 1}.** ${escMd(b.name)}`).join('\n') +
+      '\n\nTo appeal, send `appeal <number> <your reason>`, for example:\n' +
+      `\`appeal 1 I was banned for spam, but my account had been hacked and...\`\n\n` +
+      'Your reason must be at least 10 characters.',
+      'Servers You Can Appeal To',
+    ).toJSON()] }).catch(() => {});
     return;
   }
 
-  if (!guildId || !reason || reason.length < 20) {
-    await message.reply({
-      embeds: [Embed.warning('Invalid Format')
-        .setDescription(
-          'To submit a ban appeal, DM me:\n\n' +
-          '`appeal <server_id> <your reason>`\n\n' +
-          '**Example:**\n`appeal 123456789012345678 I was banned unfairly, I didn\'t break any rules and...'  +
-          '`\n\nYour reason must be at least 20 characters.'
-        ).toJSON()],
-    });
+  let guildId = null;
+  if (/^\d{1,2}$/.test(first)) {
+    // A number from the list. Uses the cached lookup, so it matches what
+    // they were shown a moment ago.
+    const bans = await lookup().catch(() => null);
+    const pick = bans?.[Number(first) - 1];
+    if (!pick) {
+      await message.reply({ embeds: [Embed.warning('Not on Your List').setDescription(`There's no server number ${first} on your list. Send \`appeal\` to see it again.`).toJSON()] }).catch(() => {});
+      return;
+    }
+    guildId = pick.guildId;
+  } else if (/^\d{17,20}$/.test(first)) {
+    guildId = first;
+  } else {
+    await message.reply({ embeds: [Embed.warning('How to Appeal').setDescription(howTo).toJSON()] }).catch(() => {});
+    return;
+  }
+
+  if (reason.length < 10) {
+    const told = reason
+      ? `Your reason is ${reason.length} character${reason.length === 1 ? '' : 's'} long; it needs at least 10. Tell staff a bit more about what happened, then send it again.\n\n`
+      : '';
+    await message.reply({ embeds: [Embed.warning(reason ? 'Reason Too Short' : 'Add Your Reason').setDescription(told + howTo).toJSON()] }).catch(() => {});
     return;
   }
 
@@ -70,15 +121,21 @@ export async function handleAppealDM(message, client) {
   }
 
   const config = getAppealConfig(guildId);
-  if (!config.enabled || !config.channel_id) {
+  if (!config.enabled || !config.channel_id || isGuildBlocked(guildId)) {
     await message.reply({ embeds: [Embed.warning('Appeals Disabled').setDescription('That server does not have ban appeals enabled.').toJSON()] }).catch(() => {});
     return;
   }
 
   // Check user is actually banned
-  const ban = await client.rest.get(`/guilds/${guildId}/bans/${message.author.id}`).catch(() => null);
+  let checkFailed = false;
+  const ban = await client.rest.get(`/guilds/${guildId}/bans/${message.author.id}`).catch(err => {
+    checkFailed = !isNotBannedError(err);
+    return null;
+  });
   if (!ban) {
-    await message.reply({ embeds: [Embed.warning('Not Banned').setDescription('You don\'t appear to be banned from that server.').toJSON()] }).catch(() => {});
+    await message.reply({ embeds: [checkFailed
+      ? Embed.warning('Try Again Soon').setDescription('I couldn\'t check your ban with that server just now. Please try again in a few minutes.').toJSON()
+      : Embed.warning('Not Banned').setDescription('You don\'t appear to be banned from that server.').toJSON()] }).catch(() => {});
     return;
   }
 
@@ -97,6 +154,7 @@ export async function handleAppealDM(message, client) {
   }
 
   // Create appeal
+  forgetBanLookup(message.author.id);
   const appealId = createAppeal({
     guildId,
     userId: message.author.id,
@@ -131,7 +189,7 @@ export async function handleAppealDM(message, client) {
   await message.reply({
     embeds: [Embed.success('Appeal Submitted')
       .setDescription(
-        `Your appeal for **${guild.name}** has been submitted (Appeal #${appealId}).\n\n` +
+        `Your appeal for **${escMd(guild.name)}** has been submitted (Appeal #${appealId}).\n\n` +
         `Staff will review it and you\'ll receive a DM when a decision is made.\n\n` +
         `-# You can submit another appeal in **${config.cooldown_days} days** if this one is denied.`
       ).toJSON()],
@@ -142,7 +200,8 @@ export async function handleAppealDM(message, client) {
 export default {
   name: 'appeal',
   aliases: ['appeals', 'banappeal'],
-  description: 'Let banned members appeal, and review their appeals. Banned members DM Bloo: appeal <server id> <reason>.',
+  description: 'Let banned members appeal, and review their appeals. Banned members DM Bloo appeal to see the servers they can appeal to, then appeal <number> <reason>.',
+  example: '{prefix}appeal channel #appeals\n{prefix}appeal enable\n{prefix}appeal cooldown 7\n{prefix}appeal list\n{prefix}appeal approve 12 Served their time\n{prefix}appeal deny 13 The ban stands',
   usage: '{prefix}appeal <list | approve <id> [reason] | deny <id> [reason]>\n{prefix}appeal <channel #channel | enable | disable | cooldown <days> | status>',
   category: 'moderation',
   requiredPermission: Permissions.BAN_MEMBERS,
@@ -238,18 +297,28 @@ export default {
         const reason = rest.slice(1).join(' ') || 'Appeal approved by staff.';
 
         // Unban first; the appeal is only marked approved (and the user only
-        // told they're unbanned) once that actually worked. 404 means they
-        // weren't banned anymore, which is fine.
+        // told they're unbanned) once that actually worked. "Not banned"
+        // means they were already unbanned, which is fine.
+        let unbanned = false;
         try {
           await client.rest.delete(`/guilds/${guildId}/bans/${appeal.user_id}?reason=${encodeURIComponent(`Appeal #${id} approved by ${message.author.username}: ${reason}`)}`);
+          unbanned = true;
         } catch (err) {
-          if (!(err.statusCode === 404 || err.status === 404)) {
-            await message.reply({ embeds: [Embed.danger('Unban Failed').setDescription(`Couldn't unban <@${appeal.user_id}>: ${err.message}\nAppeal #${id} is still pending, check my Ban Members permission and try again.`).toJSON()] }).catch(() => {});
+          if (!isNotBannedError(err)) {
+            await message.reply({ embeds: [Embed.danger('Unban Failed').setDescription(`Couldn't unban <@${appeal.user_id}>: ${explainFluxerError(err)}\nAppeal #${id} is still pending, check my Ban Members permission and try again.`).toJSON()] }).catch(() => {});
             return;
           }
         }
         clearPendingTempbans(guildId, appeal.user_id);
         resolveAppeal(id, message.author.id, 'approved', reason);
+        // A real unban is a case, like b!unban. Already unbanned: nothing to record.
+        if (unbanned) {
+          await logAction({
+            client, guildId, action: 'unban', targetId: appeal.user_id,
+            executorId: message.author.id, executorTag: message.author.username,
+            reason: `Appeal #${id} approved: ${reason}`,
+          }).catch(() => {});
+        }
 
         // DM the user
         try {

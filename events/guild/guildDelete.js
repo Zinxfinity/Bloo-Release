@@ -32,6 +32,11 @@ export default {
     } catch (err) {
       logger.warn(`[GUILD] Welcome image cleanup failed for ${guildId}: ${err.message}`);
     }
+    // API tokens for this server stop working as soon as Bloo leaves.
+    try {
+      const { revokeAllTokens } = await import('../../handlers/apiTokens.js');
+      revokeAllTokens(guildId);
+    } catch { /* non-fatal */ }
     try {
       pruneGuildFeeds(guildId);
       logger.info(`[GUILD] Left guild ${guildId}, RSS/webhook feeds purged.`);

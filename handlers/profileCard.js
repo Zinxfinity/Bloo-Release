@@ -2,6 +2,11 @@ import { readdirSync, existsSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import logger from '../utils/logger.js';
+import { mediaBase } from '../config/instance.js';
+import { teamIconSvg, TEAM_ICON_CREDIT } from './teamIcons.js';
+
+// '#rrggbb' to rgba() at the given alpha.
+const hexA = (hex, a) => { const n = parseInt(String(hex).slice(1), 16); return `rgba(${n >> 16}, ${(n >> 8) & 255}, ${n & 255}, ${a})`; };
 
 // ─── Fonts ────────────────────────────────────────────────────────────────────
 // Theme fonts are bundled in assets/fonts (all SIL Open Font License, see
@@ -161,7 +166,9 @@ function drawParts(ctx, parts, x, y, size, maxW) {
 // stripes). animated=false gets the still image. Only for drawing: chat
 // embeds can keep the animated one.
 export function stillImageUrl(url) {
-  if (!url || !/^https:\/\/fluxerusercontent\.com\//.test(url)) return url;
+  if (!url) return url;
+  // Only the instance's own media server understands animated=false.
+  try { if (new URL(url).host.toLowerCase() !== new URL(mediaBase()).host.toLowerCase()) return url; } catch { return url; }
   try {
     const u = new URL(url.replace(/\.(webp|jpg|gif)(?=\?|$)/, '.png'));
     u.searchParams.set('animated', 'false');
@@ -618,7 +625,7 @@ function badge(ctx, t, label, value, rightX, y) {
 // ─── Rank card ────────────────────────────────────────────────────────────────
 /**
  * Render an XP rank card PNG buffer.
- * @param {{ username: string, avatarUrl: string|null, xp: number, level: number, levelName?: string|null, rank: number, xpForNextLevel: number, xpProgress: number, maxed?: boolean, nextLabel?: string|null, fallbackName?: string|null, theme?: string, background?: string|null, supporter?: boolean }} data
+ * @param {{ username: string, avatarUrl: string|null, xp: number, level: number, levelName?: string|null, rank: number, xpForNextLevel: number, xpProgress: number, maxed?: boolean, nextLabel?: string|null, fallbackName?: string|null, theme?: string, background?: string|null, supporter?: boolean, title?: string|null }} data
  * @returns {Promise<Buffer|null>}
  */
 export async function renderRankCard(data) {
@@ -708,45 +715,82 @@ export async function renderRankCard(data) {
   // Rank and level badges, top right.
   const TX = AX + AV + 28, RIGHT = W - PAD - 4, TOP = PAD - 2;
   const levelX = badge(ctx, t, 'LEVEL', String(level), RIGHT, TOP);
-  const rankX  = badge(ctx, t, 'RANK', `#${rank}`, levelX - 10, TOP);
+  // No rank (no XP in this server yet) shows a dash instead of #0.
+  const rankX  = badge(ctx, t, 'RANK', rank ? `#${rank}` : '—', levelX - 10, TOP);
 
   // Small badges under Rank and Level, right to left: Supporter (voters on
-  // FluxerList), then Contributor (credited for a bug report or a shipped idea).
-  const pills = [data.supporter && '💚 SUPPORTER', data.contributor && '🏅 CONTRIBUTOR'].filter(Boolean);
+  // FluxerList), Contributor (credited for a bug report or a shipped idea),
+  // then Architect (finished setting up a server they own).
+  // A Bloo team role comes first ("🛠️ DEVELOPER", or "🕰️ FORMER STAFF" in
+  // muted colours once they've left). At most three pills fit.
+  const team = data.team
+    ? { text: String(data.team.label).toUpperCase(), former: !data.team.active, icon: data.team.role, color: (t.light ? data.team.colorLight : data.team.color) ?? null }
+    : null;
+  const pills = [team, data.supporter && '💚 SUPPORTER', data.contributor && '🏅 CONTRIBUTOR', data.architect && '🏛️ ARCHITECT']
+    .filter(Boolean).slice(0, 3).map(p => (typeof p === 'string' ? { text: p } : p));
   let pillX = RIGHT + 8;
-  for (const label of pills) {
+  for (const pillDef of pills) {
+    const label = pillDef.text;
     const size = t.sizes?.badgeLabel ? t.sizes.badgeLabel + 2 : 13; // pixel text runs large
     ctx.font = font(t.fonts.badge, size);
     const parts = await textParts(loadImage, label);
-    const w = partsWidth(ctx, parts, size) + 22, h = 24, x = pillX - 8 - w, y = TOP + 44;
+    // Team pills carry their own icon (handlers/teamIcons.js) and colour.
+    const iconW = pillDef.icon ? 20 : 0;
+    const w = partsWidth(ctx, parts, size) + 22 + iconW, h = 24, x = pillX - 8 - w, y = TOP + 44;
     if (t.badgeShape === 'pixel') {
-      ctx.fillStyle = c.badgeLine ?? c.accent; ctx.fillRect(x - 2, y - 2, w + 4, h + 4);
+      ctx.fillStyle = pillDef.color ?? c.badgeLine ?? c.accent; ctx.fillRect(x - 2, y - 2, w + 4, h + 4);
       ctx.fillStyle = c.badgeBg; ctx.fillRect(x, y, w, h);
     } else {
       roundRectPath(ctx, x, y, w, h, h / 2);
       ctx.fillStyle = c.badgeBg; ctx.fill();
-      if (c.badgeLine) { ctx.strokeStyle = c.badgeLine; ctx.lineWidth = 1; ctx.stroke(); }
+      if (pillDef.color) { ctx.fillStyle = hexA(pillDef.color, t.light ? 0.12 : 0.16); ctx.fill(); ctx.strokeStyle = hexA(pillDef.color, 0.55); ctx.lineWidth = 1; ctx.stroke(); }
+      else if (c.badgeLine) { ctx.strokeStyle = c.badgeLine; ctx.lineWidth = 1; ctx.stroke(); }
     }
-    ctx.fillStyle = c.badgeValue;
-    drawParts(ctx, parts, x + 11, y + 12 + size * 0.38, size, w);
+    if (pillDef.icon) {
+      const img = await loadImage(teamIconSvg(pillDef.icon, { former: pillDef.former, compact: true, size: 64 })).catch(() => null);
+      if (img) ctx.drawImage(img, x + 6, y + 2, 20, 20);
+    }
+    ctx.fillStyle = pillDef.color ?? (pillDef.former ? c.muted : c.badgeValue);
+    drawParts(ctx, parts, x + 11 + iconW, y + 12 + size * 0.38, size, w);
     pillX = x - (t.badgeShape === 'pixel' ? 4 : 0);
   }
 
-  // Name, cut to fit beside the badges. Without a level name underneath, it
-  // sits lower so there's no gap.
+  // Name, cut to fit beside the badges. Without a second line underneath
+  // (level name or badge title), it sits lower so there's no gap.
+  const title = String(data.title ?? '').trim().slice(0, 40);
   ctx.fillStyle = c.text;
   const nf = roleFont(t, 'name', shownName, s.name);
   ctx.font = nf.font;
   const nameParts = await textParts(loadImage, shownName);
   withGlow(ctx, t.glow?.name, 12, () =>
-    drawParts(ctx, nameParts, TX, levelName ? PAD + 32 : PAD + 52, nf.size, rankX - TX - 14));
+    // Without a second line the name sits level with the pills, so it stops
+    // where they start instead of running under them.
+    drawParts(ctx, nameParts, TX, levelName || title ? PAD + 32 : PAD + 52, nf.size,
+      (levelName || title || !pills.length ? rankX : Math.min(rankX, pillX)) - TX - 14));
 
+  // Second line: the server's level name, then the badge title the member
+  // chose (handlers/badgeTitles.js) in the muted colour, if there's room.
+  const lineEnd = (pills.length ? pillX - 14 : RIGHT) - TX;
+  let used = 0;
   if (levelName) {
     ctx.fillStyle = c.level ?? c.accent;
     const lf = roleFont(t, 'level', levelName, s.level);
     ctx.font = lf.font;
     const lp = await textParts(loadImage, levelName);
-    withGlow(ctx, t.glow?.level, 10, () => drawParts(ctx, lp, TX, PAD + 68, lf.size, (pills.length ? pillX - 14 : RIGHT) - TX));
+    used = Math.min(partsWidth(ctx, lp, lf.size), lineEnd);
+    withGlow(ctx, t.glow?.level, 10, () => drawParts(ctx, lp, TX, PAD + 68, lf.size, lineEnd));
+  }
+  if (title) {
+    const text = levelName ? `· ${title}` : title;
+    const tf = roleFont(t, 'level', text, s.level);
+    ctx.font = tf.font;
+    const tp = await textParts(loadImage, text);
+    const x = TX + (used ? used + 10 : 0);
+    const room = lineEnd - (x - TX);
+    if (room >= 60) {
+      ctx.fillStyle = c.muted;
+      drawParts(ctx, tp, x, PAD + 68, tf.size, room);
+    }
   }
 
   // XP figures above the bar: amount on the left; percentage, and what's next,
@@ -783,6 +827,18 @@ export async function renderRankCard(data) {
   }
 
   t.bar(ctx, TX, BAR_Y, BAR_W, BAR_H, progress, t);
+
+  // The team emblem's symbol is a game-icons.net icon (CC BY), so a card
+  // showing one credits it, small, under the bar.
+  if (team) {
+    ctx.font = font(t.fonts.small, 10);
+    ctx.fillStyle = c.muted;
+    ctx.globalAlpha = 0.6;
+    ctx.textAlign = 'right';
+    ctx.fillText(TEAM_ICON_CREDIT, RIGHT, H - 16);
+    ctx.textAlign = 'left';
+    ctx.globalAlpha = 1;
+  }
 
   return canvas.toBuffer('image/png');
 }
@@ -1003,3 +1059,24 @@ export async function renderThemeGallery(data) {
   }
   return sheet.toBuffer('image/png');
 }
+
+// For handlers/quoteCard.js: the same fonts, emoji drawing and shapes as the
+// rank and welcome cards.
+export { getCanvas as getCardCanvas, textParts, partsWidth, drawParts, roundRectPath, visibleName, font as cardFont };
+
+// ─── Theme access for other pictures ──────────────────────────────────────────
+// Economy pictures (inventory, character sheet and so on) use the player's
+// rank card theme at their own size.
+export function cardTheme(key) { return THEMES[key] ?? THEMES[DEFAULT_RANK_CARD_THEME]; }
+export function paintCardBackground(ctx, key, w, h) {
+  const t = cardTheme(key);
+  const w0 = W, h0 = H;
+  W = w; H = h;
+  try { t.background(ctx); } finally { W = w0; H = h0; }
+  return t;
+}
+export function drawCardBar(ctx, key, x, y, w, h, progress) {
+  const t = cardTheme(key);
+  t.bar(ctx, x, y, w, h, Math.max(0, Math.min(1, progress)), t);
+}
+export { withGlow as cardGlow };

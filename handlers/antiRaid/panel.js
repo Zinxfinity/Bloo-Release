@@ -2,9 +2,11 @@
 
 import db from '../../db.js';
 import logger from '../../utils/logger.js';
+import { isGuildBlocked } from '../guildBlacklist.js';
 import * as resilience from '../resilience.js';
 import { getAntiRaidConfig } from './config.js';
 import { stmts } from './schema.js';
+import { getPrefix } from '../guildSettings.js';
 
 // Post the verify panel embed to the configured verify channel.
 // Called from the antiraid command after config changes.
@@ -16,7 +18,9 @@ export async function postVerifyPanel(client, guildId) {
     title: '🔒  Verification Required',
     description:
       'To gain access to this server, you need to complete a quick verification.\n\n' +
-      '**Click the link in your DMs** after reacting below, or type `!verify` in this channel.',
+      (cfg.verify_mode === 'dm'
+        ? `React ✅ below and Bloo will DM you a code to type back, or type \`${getPrefix(guildId) ?? 'b!'}verify\` in this channel.`
+        : `React ✅ below and Bloo will DM you a link, or type \`${getPrefix(guildId) ?? 'b!'}verify\` in this channel.`),
     color: 0x5865F2,
     footer: { text: 'Bloo Verification System' },
   };
@@ -95,6 +99,7 @@ export function startPanelRepostPoller(client) {
     let rows = [];
     try { rows = db.prepare('SELECT guild_id FROM antiraid_panel_queue').all(); } catch { return; }
     for (const { guild_id: guildId } of rows) {
+      if (isGuildBlocked(guildId)) continue;
       try {
         const posted = await postVerifyPanel(client, guildId);
         // Leave a failed row queued, retried next tick, e.g. the channel

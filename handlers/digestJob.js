@@ -9,6 +9,7 @@
 // ============================================================
 
 import { runDigestJob } from './digestSystem.js';
+import { runRecapJob } from './recapSystem.js';
 import logger           from '../utils/logger.js';
 import * as resilience  from './resilience.js';
 
@@ -19,7 +20,11 @@ export function startDigestJob(client) {
   if (started) return;
   started = true;
 
-  const tick = () => resilience.runLight('digestJob.tick', () => runDigestJob(client));
+  // The weekly recap rides on the same hourly tick.
+  const tick = () => {
+    resilience.runLight('digestJob.tick', () => runDigestJob(client));
+    resilience.runLight('recapJob.tick', () => runRecapJob(client));
+  };
 
   // Check on the hour boundary
   const now      = Date.now();

@@ -14,6 +14,7 @@ export default {
   name: 'feedback',
   aliases: [],
   description: 'Tell the Bloo team what\'s working and what isn\'t. Only the team sees it.',
+  example: '{prefix}feedback Love the new quote cards!',
   usage: '{prefix}feedback <message>',
   requiredPermission: null,
   cooldown: 30,

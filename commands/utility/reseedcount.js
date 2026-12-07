@@ -13,6 +13,7 @@ export default {
   name: 'reseedcount',
   aliases: ['fixmembercount', 'reseedmembers'],
   description: 'Fix the member count in welcome messages ({membercount}) by recounting from Fluxer.',
+  example: '{prefix}reseedcount',
   usage: '{prefix}reseedcount',
   category: 'moderation',
   requiredPermission: 'SERVER_OWNER',

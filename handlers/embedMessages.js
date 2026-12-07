@@ -75,12 +75,16 @@ export function cleanChanges(changes = {}) {
   if ('fields' in changes) {
     const list = Array.isArray(changes.fields) ? changes.fields : [];
     if (list.length > MAX_FIELDS) throw new EmbedMessageError(`An embed can have up to ${MAX_FIELDS} fields.`);
-    out.fields = JSON.stringify(list.map((f, i) => {
-      const name = String(f?.name ?? '').trim(), value = String(f?.value ?? '').trim();
-      if (!name || !value) throw new EmbedMessageError(`Field ${i + 1} needs a name and a value.`);
-      if (name.length > LIMITS.field_name) throw new EmbedMessageError(`Field ${i + 1}'s name can be up to ${LIMITS.field_name} characters.`);
-      if (value.length > LIMITS.field_value) throw new EmbedMessageError(`Field ${i + 1}'s value can be up to ${LIMITS.field_value} characters.`);
-      return { name, value, inline: !!f?.inline };
+    // A field can have just a name or just a value (masen_1#3254 asked for
+    // this). Fluxer needs both, so the empty half is a zero-width space,
+    // which shows as nothing. A field with neither is dropped.
+    const EMPTY = '​';
+    out.fields = JSON.stringify(list.map(f => ({
+      name: String(f?.name ?? '').trim(), value: String(f?.value ?? '').trim(), inline: !!f?.inline,
+    })).filter(f => (f.name && f.name !== EMPTY) || (f.value && f.value !== EMPTY)).map((f, i) => {
+      if (f.name.length > LIMITS.field_name) throw new EmbedMessageError(`Field ${i + 1}'s name can be up to ${LIMITS.field_name} characters.`);
+      if (f.value.length > LIMITS.field_value) throw new EmbedMessageError(`Field ${i + 1}'s value can be up to ${LIMITS.field_value} characters.`);
+      return { name: f.name || EMPTY, value: f.value || EMPTY, inline: f.inline };
     }));
   }
   return out;

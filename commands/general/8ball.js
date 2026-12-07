@@ -36,6 +36,7 @@ export default {
   name: '8ball',
   aliases: ['eightball', 'magic8'],
   description: 'Ask the magic 8-ball a yes/no question.',
+  example: '{prefix}8ball Will it rain tomorrow?',
   usage: '{prefix}8ball <question>',
   category: 'general',
 

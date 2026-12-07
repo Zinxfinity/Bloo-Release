@@ -2,7 +2,9 @@ import db from '../db.js';
 import logger from '../utils/logger.js';
 import { EmbedBuilder } from '@fluxerjs/core';
 import { getCachedMemberCount, updateMemberCount } from './memberCountSync.js';
+import { changeRole } from './roleQueue.js';
 import { autoroleWaitsForVerification } from './autoroleGate.js';
+import { avatarUrl as cdnAvatar } from '../config/instance.js';
 
 // ─── Schema ───────────────────────────────────────────────────────────────────
 // Schema ownership consolidation: this file and dashboard/routes/welcome.js
@@ -66,6 +68,8 @@ export function ensureWelcomeSchema(db) {
     `ALTER TABLE welcome_config ADD COLUMN card_upload_guild_name TEXT`,
     // Goodbye card: same look as the welcome card, its own two lines.
     `ALTER TABLE welcome_config ADD COLUMN goodbye_card INTEGER NOT NULL DEFAULT 0`,
+    // Only welcome members once they have this role (for verification).
+    `ALTER TABLE welcome_config ADD COLUMN welcome_after_role TEXT`,
     `ALTER TABLE welcome_config ADD COLUMN goodbye_card_title TEXT NOT NULL DEFAULT 'Goodbye, {name}'`,
     `ALTER TABLE welcome_config ADD COLUMN goodbye_card_subtitle TEXT NOT NULL DEFAULT 'We now have {count} members'`,
   ]) {
@@ -217,7 +221,7 @@ export async function welcomeCardFor(client, member, guild, config, memberCount 
     const name = resolvePlaceholders('{name}', member, guild, memberCount, { asText: true });
     return await renderWelcomeCard({
       theme: config.card_theme,
-      avatarUrl: avatar ? `https://fluxerusercontent.com/avatars/${userId}/${avatar}.png?size=256` : null,
+      avatarUrl: cdnAvatar(userId, avatar, 'png', 256),
       name,
       title: cardLine(lines ? lines.title : config.card_title, member, guild, memberCount),
       subtitle: cardLine(lines ? lines.subtitle : config.card_subtitle, member, guild, memberCount),
@@ -249,16 +253,64 @@ export function setWelcomeField(guildId, field, value) {
     'card_background', 'card_accent', 'card_title_color', 'card_subtitle_color',
     'goodbye_card', 'goodbye_card_title', 'goodbye_card_subtitle',
     'welcome_embed', 'welcome_color', 'goodbye_embed', 'goodbye_color',
+    'welcome_after_role',
   ];
   if (!allowed.includes(field)) throw new Error(`Unknown welcome config field: ${field}`);
   stmts.ensure.run(guildId);
   stmts.setField(field).run(value, guildId);
 }
 
+// ─── Welcome once they have a role ────────────────────────────────────────────
+// With welcome_after_role set (b!welcome afterrole, or the dashboard), a member
+// who joins without that role is put on a waiting list instead of being
+// welcomed. When they gain the role (events/guild/guildMemberUpdate.js) the
+// welcome goes out. Requested by gatomutualista#3860 for servers that verify
+// new members first. Someone who leaves, or doesn't get the role within 7
+// days, is dropped from the list without a welcome.
+db.exec(`CREATE TABLE IF NOT EXISTS welcome_pending (
+  guild_id  TEXT NOT NULL,
+  user_id   TEXT NOT NULL,
+  joined_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  PRIMARY KEY (guild_id, user_id)
+)`);
+const PENDING_MAX_S = 7 * 86400;
+const pendingQ = {
+  add:    db.prepare('INSERT OR REPLACE INTO welcome_pending (guild_id, user_id, joined_at) VALUES (?, ?, unixepoch())'),
+  take:   db.prepare('DELETE FROM welcome_pending WHERE guild_id = ? AND user_id = ? AND joined_at > unixepoch() - ?'),
+  remove: db.prepare('DELETE FROM welcome_pending WHERE guild_id = ? AND user_id = ?'),
+  prune:  db.prepare('DELETE FROM welcome_pending WHERE joined_at <= unixepoch() - ?'),
+};
+const roleIdsOf = member => {
+  const r = member?.roles;
+  if (Array.isArray(r)) return r.map(String);
+  if (Array.isArray(r?.roleIds)) return r.roleIds.map(String);
+  if (r?.cache?.keys) return [...r.cache.keys()].map(String);
+  return [];
+};
+
+// Called when a member gains roles. Sends their welcome if they were waiting
+// for this server's welcome role and just got it.
+export async function welcomeAfterRole(client, member, gainedRoleIds) {
+  const guildId = member?.guild?.id ?? member?.guildId;
+  const userId = member?.user?.id ?? member?.id;
+  if (!guildId || !userId) return false;
+  const role = getWelcomeConfig(guildId)?.welcome_after_role;
+  if (!role || !gainedRoleIds.map(String).includes(String(role))) return false;
+  if (!pendingQ.take.run(guildId, userId, PENDING_MAX_S).changes) return false; // not waiting (or waited too long)
+  await sendWelcome(client, member, { skipAutorole: true, roleGiven: true });
+  return true;
+}
+
+// A member who leaves while waiting is never welcomed.
+export function forgetPendingWelcome(guildId, userId) {
+  try { pendingQ.remove.run(guildId, userId); } catch { /* best effort */ }
+}
+
 // ─── sendWelcome ──────────────────────────────────────────────────────────────
 // skipAutorole: used by `!welcome test` so the person testing doesn't get
 // the join role granted to them.
-export async function sendWelcome(client, member, { skipAutorole = false } = {}) {
+// roleGiven: this call comes from welcomeAfterRole, so the role check is done.
+export async function sendWelcome(client, member, { skipAutorole = false, roleGiven = false, test = false } = {}) {
   // Guard: member.user may be null on partial objects
   if (!member?.user?.id && !member?.id) return;
 
@@ -267,6 +319,16 @@ export async function sendWelcome(client, member, { skipAutorole = false } = {})
 
   const config = getWelcomeConfig(guildId);
   if (!config) return;
+
+  // Waiting for a role: only auto-role runs now. The welcome and DM go out
+  // when they get the role. Someone who already has it is welcomed now.
+  let holdWelcome = false;
+  if (config.welcome_after_role && !roleGiven && !test) {
+    if (!roleIdsOf(member).includes(String(config.welcome_after_role))) {
+      holdWelcome = true;
+      try { pendingQ.add.run(guildId, member.user?.id ?? member.id); pendingQ.prune.run(PENDING_MAX_S); } catch { /* best effort */ }
+    }
+  }
 
   const guild = member.guild
     ?? client.guilds?.cache?.get(guildId)
@@ -279,7 +341,7 @@ export async function sendWelcome(client, member, { skipAutorole = false } = {})
   const memberCount = needsCount ? await resolveMemberCount(client, guildId) : '?';
 
   // ── Channel welcome message ───────────────────────────────────────────────
-  if (config.welcome_enabled && config.welcome_channel_id) {
+  if (!holdWelcome && config.welcome_enabled && config.welcome_channel_id) {
     // Raw REST, not client.channels.fetch() + channel.send(): confirmed in
     // production that pattern fails with "channel.send is not a function"
     // for at least one channel type on v2.0.1's SDK.
@@ -298,7 +360,7 @@ export async function sendWelcome(client, member, { skipAutorole = false } = {})
   }
 
   // ── DM welcome ────────────────────────────────────────────────────────────
-  if (config.dm_enabled && config.dm_message) {
+  if (!holdWelcome && config.dm_enabled && config.dm_message) {
     const text = resolvePlaceholders(config.dm_message, member, guild, memberCount);
     try {
       const dm = await member.user?.createDM?.().catch(() => null)
@@ -319,9 +381,8 @@ export async function sendWelcome(client, member, { skipAutorole = false } = {})
     // With verification on, humans get it once they pass (handlers/autoroleGate.js).
     if ((!isBot || config.autorole_bot) && !autoroleWaitsForVerification(db, guildId, isBot)) {
       try {
-        await client.rest.put(
-          `/guilds/${guildId}/members/${member.user?.id ?? member.id}/roles/${config.autorole_id}`
-        );
+        // Queued and given once it lifts if Fluxer has role changes paused.
+        await changeRole(client, guildId, member.user?.id ?? member.id, config.autorole_id, true);
       } catch (err) {
         logger.warn(`[WELCOME] Failed to assign autorole in ${guildId}:`, err.message);
       }

@@ -22,6 +22,7 @@ export default {
   name: 'analytics',
   aliases: ['digest'],
   description: 'Turn server analytics and the daily moderation digest on or off, and choose how long data is kept.',
+  example: '{prefix}analytics on\n{prefix}analytics retention 30\n{prefix}analytics digest channel #staff\n{prefix}analytics digest hour 9\n{prefix}analytics',
   usage: '{prefix}analytics [on|off | retention <days> | digest <on|off|channel|hour>]',
   requiredPermission: 'SERVER_OWNER',
   cooldown: 5,

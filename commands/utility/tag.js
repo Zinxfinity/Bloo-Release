@@ -8,23 +8,29 @@
 //  !tag list                   , list all tags
 //  !tag info <name>            , show tag details
 //  !tag rename <old> <new>     , rename            (Mod+)
+//  !tag random <name> <entries> , one of up to 25 entries at random,
+//                                 one per line (or links on one line);
+//                                 image links show as a picture (Mod+)
 // ============================================================
 
 import { EmbedBuilder } from '@fluxerjs/core';
 import { COLORS, Embed } from '../../config/embeds.js';
 import { Permissions } from '../../config/guildPermissions.js';
 import { resolveAccess } from '../../handlers/commandPermissions.js';
-import { addTag, removeTag, getTag, listTags, renameTag } from '../../handlers/customCommands.js';
+import {
+  addTag, removeTag, getTag, listTags, renameTag, addRandomTag, parseRandomLines, tagPayload, TagError, RANDOM_MAX_LINES,
+} from '../../handlers/customCommands.js';
 import db from '../../db.js';
 
 // Tag names that would collide with this command's own subcommands.
-const RESERVED = new Set(['add', 'remove', 'list', 'info', 'rename']);
+const RESERVED = new Set(['add', 'remove', 'list', 'info', 'rename', 'random']);
 
 export default {
   name: 'tag',
   aliases: ['tags', 'customcmd', 'cc'],
   description: 'Save quick replies anyone can call up by name.',
-  usage: '{prefix}tag <name>\n{prefix}tag add <name> <response>\n{prefix}tag remove <name>\n{prefix}tag list',
+  example: '{prefix}tag add rules Please read the rules channel before posting.\n{prefix}tag rules\n{prefix}tag random cat https://file.garden/example/cat1.png https://file.garden/example/cat2.jpg\n{prefix}tag info rules\n{prefix}tag rename rules guidelines\n{prefix}tag list\n{prefix}tag remove guidelines',
+  usage: '{prefix}tag <name>\n{prefix}tag add <name> <response>\n{prefix}tag random <name> <one entry per line, or links>\n{prefix}tag remove <name>\n{prefix}tag rename <old> <new>\n{prefix}tag info <name>\n{prefix}tag list',
   category: 'utility',
 
   requiredPermission: null,
@@ -65,7 +71,9 @@ export default {
           .setColor(COLORS.INFO)
           .setTitle(`🏷️  Tag: ${tag.name}`)
           .addFields(
-            { name: 'Response',   value: tag.response.slice(0, 1000), inline: false },
+            tag.random
+              ? { name: `Random: one of ${tag.response.split('\n').filter(Boolean).length}`, value: tag.response.split('\n').filter(Boolean).map((l, i) => `${i + 1}. ${l}`).join('\n').slice(0, 1000), inline: false }
+              : { name: 'Response',   value: tag.response.slice(0, 1000), inline: false },
             { name: 'Created by', value: tag.creator_id ? `<@${tag.creator_id}>` : 'Unknown', inline: true },
             { name: 'Uses',       value: String(tag.uses ?? 0), inline: true },
             { name: 'Created',    value: tag.created_at ? `<t:${tag.created_at}:R>` : 'Unknown', inline: true },
@@ -84,6 +92,32 @@ export default {
       if (RESERVED.has(name) || client.commands.has(name)) return message.reply(`\`${name}\` is a bot command or tag subcommand, pick another name.`);
       addTag(guildId, name, response, userId);
       return message.reply({ embeds: [Embed.success('Tag Created').setDescription(`Tag \`${name}\` saved. Trigger with \`${prefix}${name}\`.`).toJSON()] });
+    }
+
+    // ── random ────────────────────────────────────────────────────────────────
+    // Entries come from the message as typed, so line breaks survive (args
+    // are split on spaces). Suggested by Evlon#8410.
+    if (sub === 'random') {
+      if (!await resolveAccess(client, guildId, userId, 'tag', Permissions.KICK_MEMBERS)) return message.reply({ embeds: [Embed.denied('Mod or higher required to create tags.').toJSON()] });
+      const name = args[1]?.toLowerCase();
+      const usage = `Usage: \`${prefix}tag random <name> <entries>\`, one entry per line, or several links on one line. Up to ${RANDOM_MAX_LINES}. Image links (ending .png, .jpg, .gif or .webp) show as a picture; host them somewhere like file.garden.`;
+      if (!name) return message.reply(usage);
+      if (name.length > 32) return message.reply('Tag name must be 32 characters or fewer.');
+      if (RESERVED.has(name) || client.commands.has(name)) return message.reply(`\`${name}\` is a bot command or tag subcommand, pick another name.`);
+      const raw = String(message.content ?? '');
+      const at = raw.toLowerCase().search(new RegExp(`\\brandom\\s+${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\s|$)`));
+      const after = at < 0 ? args.slice(2).join(' ') : raw.slice(at).replace(/^random\s+\S+/i, '');
+      let lines;
+      try { lines = parseRandomLines(after); } catch (e) {
+        if (e instanceof TagError) return message.reply(`${e.message}\n${usage}`);
+        throw e;
+      }
+      addRandomTag(guildId, name, lines, userId);
+      const pics = lines.filter(l => /^https:\/\/\S+\.(png|jpe?g|gif|webp)(\?\S*)?$/i.test(l)).length;
+      return message.reply({ embeds: [Embed.success('Random Tag Saved').setDescription(
+        `\`${name}\` picks one of **${lines.length}** at random${pics ? ` (${pics} picture${pics === 1 ? '' : 's'})` : ''}. Try \`${prefix}${name}\`.` +
+        `\n-# \`${prefix}tag info ${name}\` lists them. Running this again replaces the list.`
+      ).toJSON()] });
     }
 
     // ── remove ────────────────────────────────────────────────────────────────
@@ -113,15 +147,10 @@ export default {
     // ── direct trigger ────────────────────────────────────────────────────────
     const tag = getTag(guildId, sub);
     if (tag) {
-      const response = tag.response
-        .replace(/{user}/g,    `<@${userId}>`)
-        .replace(/{username}/g, message.author.username ?? userId)
-        .replace(/{server}/g,   'this server')
-        .replace(/{channel}/g, `<#${message.channelId}>`);
       try {
         db.prepare(`UPDATE custom_commands SET uses = COALESCE(uses, 0) + 1 WHERE guild_id = ? AND trigger = ?`).run(guildId, tag.name);
       } catch { /* uses column may not exist */ }
-      return message.send({ content: response, allowedMentions: { parse: ['users'] } }).catch(() => {});
+      return message.send(tagPayload(tag, { userId, username: message.author.username ?? userId, channelId: message.channelId })).catch(() => {});
     }
 
     return message.reply({ embeds: [Embed.danger('Unknown Tag').setDescription(`No tag named \`${sub}\`. Run \`${prefix}tag list\` to see all.`).toJSON()] });

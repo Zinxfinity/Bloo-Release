@@ -37,6 +37,14 @@ export default {
         const lost   = [...oldIds].filter(id => !newIds.has(id));
         await _logRoleChange(client, guildId, userId, gained, lost);
       } catch { /* non-fatal */ }
+      // Welcome a member who was waiting for the server's welcome role.
+      try {
+        const gainedNow = [...newIds].filter(id => !oldIds.has(id));
+        if (gainedNow.length) {
+          const { welcomeAfterRole } = await import('../../handlers/welcomeSystem.js');
+          await welcomeAfterRole(client, newMember, gainedNow);
+        }
+      } catch { /* non-fatal */ }
     }
 
     // ── Detect nickname change ────────────────────────────────────────────
@@ -50,6 +58,16 @@ export default {
         _logNickChange = mod?.logNickChange ?? (() => {});
       }
       try { await _logNickChange(client, guildId, userId, oldNick, newNick, newMember.user); } catch { /* non-fatal */ }
+    }
+
+    // ── Detect server avatar change ───────────────────────────────────────
+    // Only when the old member was cached, so an uncached member isn't
+    // mistaken for one who just set an avatar.
+    if (oldMember && (oldMember.avatar ?? null) !== (newMember.avatar ?? null)) {
+      try {
+        const { logAvatarChange } = await import('../../handlers/activityLog.js');
+        await logAvatarChange(client, guildId, userId, oldMember.avatar ?? null, newMember.avatar ?? null, newMember.user);
+      } catch { /* non-fatal */ }
     }
 
     // ── Detect username change ────────────────────────────────────────────

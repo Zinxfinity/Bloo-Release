@@ -24,6 +24,10 @@ export {
   getTicketByCase, getTicketByChannel, listOpenTickets, listTickets,
   getOpenTicketByUser, getTicketsByUser, getCreatingTicketByUser, failTicket,
   handleTicketRename, recategorizeTicket,
+  setTicketTitle, cleanTitle, titleSlug, TITLE_MAX, expectedChannelName, renameTicketChannel,
 } from './lifecycle.js';
+
+export { syncTicketTitles, startTicketTitleSync } from './titleSync.js';
+export { clearConfirmedDeadTargets, startTicketTargetSweep } from './setupIssues.js';
 
 export { postTicketPanel, handleTicketReaction, handleCloseReaction } from './panels.js';

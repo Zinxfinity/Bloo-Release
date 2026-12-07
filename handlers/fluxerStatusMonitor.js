@@ -18,6 +18,7 @@
 import db     from '../db.js';
 import logger from '../utils/logger.js';
 import * as resilience from './resilience.js';
+import { postAndPublish } from '../utils/announcePublish.js';
 
 const POLL_MS = 90_000; // 90 seconds
 const SUMMARY = 'https://fluxerstatus.com/v3/summary.json';
@@ -59,23 +60,16 @@ function ensureTable() {
   )`);
 }
 
+// Posted and then published, so servers following the channel get Fluxer
+// outage news too, when it's an announcement channel (utils/announcePublish.js).
 async function postWebhook(embed) {
   const url = process.env.FLUXER_STATUS_WEBHOOK_URL;
   if (!url) return;
-  try {
-    const r = await fetch(url, {
-      method:  'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        username:   'Fluxer Status',
-        avatar_url: 'https://fluxerstatus.com/favicon.ico',
-        embeds: [{ timestamp: new Date().toISOString(), ...embed }],
-      }),
-    });
-    if (!r.ok) logger.warn(`[STATUS] Webhook ${r.status}`);
-  } catch (err) {
-    logger.warn(`[STATUS] Webhook POST failed: ${err.message}`);
-  }
+  await postAndPublish(url, {
+    username:   'Fluxer Status',
+    avatar_url: 'https://fluxerstatus.com/favicon.ico',
+    embeds: [{ timestamp: new Date().toISOString(), ...embed }],
+  }, { label: 'Fluxer status post', log: logger });
 }
 
 async function tick() {

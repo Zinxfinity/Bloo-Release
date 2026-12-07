@@ -34,6 +34,7 @@ export default {
   name: 'myrank',
   aliases: ['staffrank', 'accesslevel', 'al', 'mylevel', 'myaccess'],
   description: 'See which Fluxer permissions Bloo sees you have in this server. Staff with Kick Members can check others.',
+  example: '{prefix}myrank\n{prefix}myrank @Sam',
   usage: '{prefix}myrank [@user | userId]',
   category: 'general',
 

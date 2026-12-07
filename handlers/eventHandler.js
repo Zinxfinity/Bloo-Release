@@ -4,6 +4,7 @@ import { fileURLToPath, pathToFileURL } from 'url';
 import { Events } from '@fluxerjs/core';
 import logger from '../utils/logger.js';
 import * as resilience from './resilience.js';
+import { blacklistReasonForEvent, answerBlockedMessage } from './guildBlacklist.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const eventsDir = join(__dirname, '..', 'events');
@@ -91,6 +92,15 @@ export async function loadEventFile(client, filePath, category = 'unknown') {
     // connection. Individual orchestrator files still use runCritical/runLight
     // internally for finer-grained, per-concern quarantine.
     const listener = (...args) => {
+      // A blacklisted server: nothing runs, except telling people why when
+      // they use a command (handlers/guildBlacklist.js).
+      const blocked = blacklistReasonForEvent(client, args);
+      if (blocked !== null) {
+        if (event.name === Events.MessageCreate) {
+          resilience.runLight('blacklist.answer', () => answerBlockedMessage(client, args[0], blocked));
+        }
+        return;
+      }
       resilience.runLight(`event.${event.name}`, () => event.execute(client, ...args));
     };
     const method   = event.once ? 'once' : 'on';

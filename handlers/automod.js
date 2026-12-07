@@ -1,6 +1,17 @@
 import db from '../db.js';
 import { isStaff } from './staffSystem.js';
 import logger from '../utils/logger.js';
+import { inviteHosts } from '../config/instance.js';
+
+// fluxer.gg and discord.gg, plus a self-hosted instance's own invite host.
+let _inviteRe = null;
+function inviteRegex() {
+  if (!_inviteRe) {
+    const hosts = [...new Set([...inviteHosts(), 'discord.gg'])].map(h => h.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    _inviteRe = new RegExp(`(?:${hosts.join('|')})\\/[a-zA-Z0-9]+`, 'i');
+  }
+  return _inviteRe;
+}
 
 // automod_config table created in db.js
 
@@ -127,7 +138,7 @@ export async function runAutomod(client, message, { edited = false } = {}) {
   }
 
   // ── Invite links ──────────────────────────────────────────────────────────
-  if (/(?:fluxer\.gg|discord\.gg)\/[a-zA-Z0-9]+/i.test(content)) {
+  if (inviteRegex().test(content)) {
     if (config.invite_action === 'delete') {
       try { await message.delete(); } catch { /* best effort */ }
       return true;

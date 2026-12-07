@@ -28,6 +28,7 @@ import { Permissions } from '../../config/guildPermissions.js';
 import { resolveAccess } from '../../handlers/commandPermissions.js';
 import { logAction } from '../../handlers/modLog.js';
 import { createOperation, recordGrant, updateProgress, completeOperation, hasRunningOperation } from '../../handlers/massRoleOps.js';
+import { explainFluxerError } from '../../utils/fluxerErrors.js';
 
 function parseUserId(arg) {
   if (!arg) return null;
@@ -197,7 +198,7 @@ async function massRoleChangeAll({ client, message, guildId, executorId, action,
       after = batch[batch.length - 1].user?.id ?? batch[batch.length - 1].id;
     }
   } catch (err) {
-    const embed = Embed.danger('Error').setDescription(`Could not fetch member list: ${err.message}`).toJSON();
+    const embed = Embed.danger('Error').setDescription(`Could not fetch member list: ${explainFluxerError(err)}`).toJSON();
     if (status) await status.edit({ embeds: [embed] }).catch(() => {});
     return;
   }
@@ -262,17 +263,23 @@ export default {
   name: 'role',
   aliases: ['giverole', 'takerole', 'addrole', 'removerole'],
   description: 'Give or take a role from a member, or from many members at once.',
-  usage: '{prefix}role <add|remove> @user @role [reason]\n{prefix}role info @role\n{prefix}role mass <add|remove> @role <user ids…> [reason]\n{prefix}role mass <add|remove> @role all [reason]\n{prefix}role mass <add|remove> @role role <@role…> [reason]',
+  example: '{prefix}role add @Sam @Helpers\n{prefix}role remove @Sam @Helpers Stepped down\n{prefix}giverole @Sam @Helpers\n{prefix}role info @Helpers\n{prefix}role mass add @Event all\n{prefix}role mass add @Event role @Members',
+  usage: '{prefix}role <add|remove> @user @role [reason]\n{prefix}giverole @user @role  ·  {prefix}takerole @user @role\n{prefix}role info @role\n{prefix}role mass <add|remove> @role <user ids…> [reason]\n{prefix}role mass <add|remove> @role all [reason]\n{prefix}role mass <add|remove> @role role <@role…> [reason]',
   category: 'moderation',
 
   requiredPermission: Permissions.KICK_MEMBERS,
 
   cooldown: 3,
 
-  async execute({ message, args, client, prefix }) {
+  async execute({ message, args, client, prefix, invokedName }) {
     const PREFIX     = prefix ?? process.env.PREFIX ?? 'b!';
     const guildId    = message.guildId;
     const authorId   = message.author.id;
+
+    // b!giverole @user @role is b!role add @user @role (takerole: remove).
+    // These aliases used to land on the usage card, reading @user as the subcommand.
+    const shortcut = { giverole: 'add', addrole: 'add', takerole: 'remove', removerole: 'remove' }[invokedName];
+    if (shortcut) args = [shortcut, ...args];
 
     const [sub, userArg, roleArg, ...reasonParts] = args;
     const subLower = sub?.toLowerCase();
@@ -387,7 +394,7 @@ export default {
             .toJSON()
         ] }).catch(() => {});
       } catch (err) {
-        await message.reply({ embeds: [Embed.danger('Failed').setDescription(`Could not add role: ${err.message}`).toJSON()] }).catch(() => {});
+        await message.reply({ embeds: [Embed.danger('Failed').setDescription(`Could not add role: ${explainFluxerError(err)}`).toJSON()] }).catch(() => {});
       }
     } else {
       try {
@@ -403,7 +410,7 @@ export default {
             .toJSON()
         ] }).catch(() => {});
       } catch (err) {
-        await message.reply({ embeds: [Embed.danger('Failed').setDescription(`Could not remove role: ${err.message}`).toJSON()] }).catch(() => {});
+        await message.reply({ embeds: [Embed.danger('Failed').setDescription(`Could not remove role: ${explainFluxerError(err)}`).toJSON()] }).catch(() => {});
       }
     }
   },

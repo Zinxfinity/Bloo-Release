@@ -35,6 +35,7 @@ export default {
   name: 'bug',
   aliases: ['bugs', 'bugtrack'],
   description: 'Keep a numbered list of bugs reported in tickets.',
+  example: '{prefix}bug add @Sam The welcome card shows the wrong name\n{prefix}bug list',
   usage: '{prefix}bug <add | list>',
   category: 'moderation',
 

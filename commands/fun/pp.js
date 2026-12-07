@@ -10,6 +10,7 @@
 //  !pp @user    , measure someone else
 // ============================================================
 
+import { memberDisplayName } from '../../utils/memberName.js';
 import { EmbedBuilder } from '@fluxerjs/core';
 import { COLORS } from '../../config/embeds.js';
 
@@ -47,6 +48,7 @@ export default {
   name: 'pp',
   aliases: ['ppsize', 'howbig'],
   description: 'The bot measures your pp. Results are... consistent.',
+  example: '{prefix}pp\n{prefix}pp @Sam',
   usage: '{prefix}pp [@user]',
   category: 'fun',
 
@@ -54,25 +56,21 @@ export default {
 
   cooldown: 5,
 
-  async execute({ message, args }) {
+  async execute({ message, args, client }) {
     const targetId = parseUserId(args[0]) ?? message.author.id;
     const size     = hashString(targetId + 'pp2025') % 13; // 0–12
     const bar      = '8' + '='.repeat(size) + 'D';
 
     const comment = COMMENTS[hashString(targetId) % COMMENTS.length];
 
-    let displayName = `<@${targetId}>`;
-    try {
-      const member = message.guild?.members?.cache?.get(targetId);
-      displayName  = member ? `**${member.displayName}**` : `<@${targetId}>`;
-    } catch { /* fine */ }
-
+    // A name, not a mention: it goes in the embed title.
     const isSelf = targetId === message.author.id;
+    const displayName = isSelf ? '' : await memberDisplayName(client, message.guildId, targetId);
 
     const embed = new EmbedBuilder()
       .setColor(COLORS.INFO)
       .setTitle(`📏  PP Size${isSelf ? '' : `: ${displayName}`}`)
-      .setDescription(`${isSelf ? message.author.username : displayName}'s pp:\n\n\`${bar}\`  (${size} inches)\n\n*${comment}*`)
+      .setDescription(`${isSelf ? message.author.username : `**${displayName}**`}'s pp:\n\n\`${bar}\`  (${size} inches)\n\n*${comment}*`)
       .setFooter({ text: 'Results are 100% accurate and peer-reviewed.' })
       .setTimestamp();
 

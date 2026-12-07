@@ -10,6 +10,7 @@
 //  !ship                 , ship yourself with a random member
 // ============================================================
 
+import { memberDisplayName } from '../../utils/memberName.js';
 import { EmbedBuilder } from '@fluxerjs/core';
 import { COLORS } from '../../config/embeds.js';
 
@@ -56,6 +57,7 @@ export default {
   name: 'ship',
   aliases: ['love', 'compatibility'],
   description: 'Ship two members and see how compatible they are.',
+  example: '{prefix}ship @Sam @Alex\n{prefix}ship @Sam',
   usage: '{prefix}ship [@user1] [@user2]',
   category: 'fun',
 
@@ -63,7 +65,7 @@ export default {
 
   cooldown: 5,
 
-  async execute({ message, args, prefix }) {
+  async execute({ message, args, prefix, client }) {
     const PREFIX = prefix ?? process.env.PREFIX ?? 'b!';
     const authorId = message.author.id;
     const guildId  = message.guildId;
@@ -104,13 +106,10 @@ export default {
 
     // Build ship name from usernames, embed titles can't render mentions,
     // so this must always resolve to a real displayable name, never `<@id>`.
-    let nameA = 'Unknown', nameB = 'Unknown';
-    try {
-      const memberA = message.guild?.members?.cache?.get(idA);
-      const memberB = message.guild?.members?.cache?.get(idB);
-      nameA = memberA?.displayName ?? message.client?.users?.cache?.get(idA)?.username ?? 'Unknown';
-      nameB = memberB?.displayName ?? message.client?.users?.cache?.get(idB)?.username ?? 'Unknown';
-    } catch { /* fine */ }
+    const [nameA, nameB] = await Promise.all([
+      memberDisplayName(client, guildId, idA, 'Someone'),
+      memberDisplayName(client, guildId, idB, 'Someone'),
+    ]);
 
     const shipName = nameA.slice(0, Math.ceil(nameA.length / 2)) +
                      nameB.slice(Math.floor(nameB.length / 2));

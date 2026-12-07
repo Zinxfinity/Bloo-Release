@@ -1,6 +1,7 @@
 import logger from '../../utils/logger.js';
 import * as resilience from '../resilience.js';
 import { stmts } from './schema.js';
+import { isGuildBlocked } from '../guildBlacklist.js';
 
 // ─── startTicketDeletionPoller ─────────────────────────────────────────────────
 // closeTicketWithNotice() (lifecycle.js) schedules channel deletion via both
@@ -17,6 +18,7 @@ export function startTicketDeletionPoller(client) {
   const tick = async () => {
     const due = stmts.getDueForDeletion.all();
     for (const ticket of due) {
+      if (isGuildBlocked(ticket.guild_id)) continue;
       try {
         if (ticket.channel_id) {
           await client.rest.delete(`/channels/${ticket.channel_id}`).catch(() => {

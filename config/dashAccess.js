@@ -13,11 +13,13 @@
 // forking its own copy (the problem this replaces: bloodash/dashboard/lib/rank.js and
 // dashboard/server.js used to duplicate this logic independently).
 
-// `||` not `??`: a blank FLUXER_API= line in .env is still a non-null empty
-// string, which `??` would happily keep instead of falling back.
-const FLUXER_API_BASE = process.env.FLUXER_API || 'https://api.fluxer.app';
+// The instance's API (config/instance.js), read per call: in the bot process
+// a self-hosted instance's address is only known once index.js has loaded it.
+import { restBase as apiBase } from './instance.js';
+import { previewingAs } from './ownerPreview.js';
 
 export function isBotOwner(userId) {
+  if (previewingAs(userId)) return false; // View as Server Owner (config/ownerPreview.js)
   return (process.env.BOT_OWNERS ?? '').split(',').map(s => s.trim()).filter(Boolean).includes(userId);
 }
 
@@ -35,18 +37,27 @@ const ownerFailLogged = new Map();
 export async function isRealOwner(db, guildId, userId) {
   if (typeof guildId !== 'string' || typeof userId !== 'string') return false;
 
+  // The saved owner answers for everyone once a server has one. Owners come
+  // from the gateway at every start (ready.js) and on transfers
+  // (guildUpdate.js), and the member count drift check refreshes them too.
+  // Only asking Fluxer when the row matched used to send a GET /guilds/:id
+  // per server every 5 minutes for anyone else who chatted, through
+  // isStaff() on every message: 219 of 542 requests in a 15 minute sample.
   const ownerRow = db.prepare(
-    `SELECT 1 FROM staff_guild_owners WHERE guild_id = ? AND user_id = ?`
-  ).get(guildId, userId);
-  if (ownerRow) return true;
+    `SELECT user_id FROM staff_guild_owners WHERE guild_id = ?`
+  ).get(guildId);
+  if (ownerRow) return ownerRow.user_id === userId;
 
   const cached = ownerCache.get(guildId);
   if (cached && Date.now() < cached.until) return cached.ownerId === userId;
 
   try {
-    const r = await fetch(`${FLUXER_API_BASE}/guilds/${guildId}`, {
+    // utils/fluxerGuard.js answers this with a 429 straight away, without
+    // asking Fluxer, while the server is rate limited.
+    const r = await fetch(`${apiBase()}/guilds/${guildId}`, {
       headers: { Authorization: `Bot ${process.env.FLUXER_BOT_TOKEN}` },
     });
+    if (r.status === 429) return false;
     if (!r.ok) {
       // Say why, once a minute per server at most: this used to fail
       // silently and show the real owner "No Access".
@@ -179,7 +190,7 @@ async function memberRoles(guildId, userId) {
   if (hit && Date.now() < hit.until) return hit.roles;
   let roles = [], ok = false;
   try {
-    const r = await fetch(`${FLUXER_API_BASE}/guilds/${guildId}/members/${userId}`, {
+    const r = await fetch(`${apiBase()}/guilds/${guildId}/members/${userId}`, {
       headers: { Authorization: `Bot ${process.env.FLUXER_BOT_TOKEN}` },
       signal: AbortSignal.timeout(5000),
     });
@@ -202,7 +213,7 @@ let botUser = null, botUserUntil = 0;
 async function getBotUser() {
   if (botUser && Date.now() < botUserUntil) return botUser;
   try {
-    const r = await fetch(`${FLUXER_API_BASE}/users/@me`, { headers: API_HEADERS(), signal: AbortSignal.timeout(5000) });
+    const r = await fetch(`${apiBase()}/users/@me`, { headers: API_HEADERS(), signal: AbortSignal.timeout(5000) });
     if (r.ok) { const u = await r.json(); botUser = { id: u.id, name: u.global_name || u.username }; botUserUntil = Date.now() + 3_600_000; }
   } catch { /* try again next time */ }
   return botUser;
@@ -220,7 +231,7 @@ export async function findBotRoles(guildId, roles = []) {
     const byBot = new Map(), byHuman = new Set();
     let after = '0';
     for (let page = 0; page < 5; page++) {
-      const r = await fetch(`${FLUXER_API_BASE}/guilds/${guildId}/members?limit=1000&after=${after}`, { headers: API_HEADERS(), signal: AbortSignal.timeout(8000) });
+      const r = await fetch(`${apiBase()}/guilds/${guildId}/members?limit=1000&after=${after}`, { headers: API_HEADERS(), signal: AbortSignal.timeout(8000) });
       if (!r.ok) break;
       const batch = await r.json();
       if (!Array.isArray(batch)) break;
@@ -241,10 +252,10 @@ export async function findBotRoles(guildId, roles = []) {
   if (me) {
     try {
       if (!roles.length) {
-        const rr = await fetch(`${FLUXER_API_BASE}/guilds/${guildId}/roles`, { headers: API_HEADERS(), signal: AbortSignal.timeout(5000) });
+        const rr = await fetch(`${apiBase()}/guilds/${guildId}/roles`, { headers: API_HEADERS(), signal: AbortSignal.timeout(5000) });
         if (rr.ok) roles = await rr.json();
       }
-      const r = await fetch(`${FLUXER_API_BASE}/guilds/${guildId}/members/${me.id}`, { headers: API_HEADERS(), signal: AbortSignal.timeout(5000) });
+      const r = await fetch(`${apiBase()}/guilds/${guildId}/members/${me.id}`, { headers: API_HEADERS(), signal: AbortSignal.timeout(5000) });
       if (r.ok) {
         const mine = new Set((await r.json()).roles ?? []);
         for (const role of roles) if (mine.has(role.id) && norm(role.name) && norm(role.name) === norm(me.name)) found.set(role.id, me.name);

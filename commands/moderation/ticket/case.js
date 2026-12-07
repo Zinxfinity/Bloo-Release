@@ -110,6 +110,7 @@ export async function handleCase({ message, client, prefix, guildId, rest }) {
   if (closedAt) {
     const closedFields = [{ name: '🕐 Closed', value: `<t:${closedAt}:F>`, inline: true }];
     if (ticket.closed_by) closedFields.push({ name: '🔒 Closed By', value: `<@${ticket.closed_by}>`, inline: true });
+    if (ticket.close_tag) closedFields.push({ name: '🏷️ Closed as', value: ticket.close_tag, inline: true });
     closedFields.push({ name: '📋 Reason', value: ticket.close_reason ?? 'No reason provided', inline: false });
     caseEmbed.addFields(...closedFields);
   }

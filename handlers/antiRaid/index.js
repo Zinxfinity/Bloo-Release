@@ -35,8 +35,10 @@ export async function sendVerification(client, guildId, userId, member, config) 
   // completely inert with no error anywhere.
   // Each skip says why when DEBUG=true, so "the captcha never came" can be
   // traced from the log instead of guessed at.
-  if (!config?.captcha_enabled) { logger.debug(`[ANTIRAID] No captcha for ${userId} in ${guildId}: verification is off`); return false; }
-  if (!config.verified_role_id) { logger.debug(`[ANTIRAID] No captcha for ${userId} in ${guildId}: no verified role set`); return false; }
+  // Not logged: most servers never turn captcha on, so this fired on nearly
+  // every join anywhere and buried the lines that matter.
+  if (!config?.captcha_enabled) return { sent: false, reason: 'off' };
+  if (!config.verified_role_id) { logger.debug(`[ANTIRAID] No captcha for ${userId} in ${guildId}: no verified role set`); return { sent: false, reason: 'no-role' }; }
 
   // Skip if already verified (rejoin with role persist, or re-reacting on
   // the standing panel), avoids spamming a fresh token/DM captcha session
@@ -44,7 +46,7 @@ export async function sendVerification(client, guildId, userId, member, config) 
   const hasRole = member?.roles?.has?.(config.verified_role_id)
                ?? member?.roles?.includes?.(config.verified_role_id)
                ?? false;
-  if (hasRole) { logger.debug(`[ANTIRAID] No captcha for ${userId} in ${guildId}: already has the verified role`); return false; }
+  if (hasRole) { logger.debug(`[ANTIRAID] No captcha for ${userId} in ${guildId}: already has the verified role`); return { sent: false, reason: 'verified' }; }
   logger.debug(`[ANTIRAID] Sending ${config.verify_mode ?? 'web'} verification to ${userId} in ${guildId}`);
 
   // verify_mode, not the older `mode` column, is what !antiraid mode
@@ -52,12 +54,52 @@ export async function sendVerification(client, guildId, userId, member, config) 
   // display as the current setting (config.js, verify.js). `mode` is
   // permanently stuck at its 'dm' default since nothing ever writes it,
   // this was silently ignoring every guild's configured web-verify choice.
-  if ((config.verify_mode ?? 'web') === 'web') {
-    await sendWebVerify(client, member, guildId, userId, config);
-  } else {
-    await sendDmCaptcha(client, member, guildId, userId, config);
+  // 'dm', 'channel' (DMs closed, posted in the verify channel) or 'none'.
+  const via = (config.verify_mode ?? 'web') === 'web'
+    ? await sendWebVerify(client, member, guildId, userId, config)
+    : await sendDmCaptcha(client, member, guildId, userId, config);
+  return via === 'none' ? { sent: false, reason: 'undeliverable' } : { sent: true, via };
+}
+
+// ─── Staff re-send ───────────────────────────────────────────────────────────
+// b!verify resend @user and the dashboard's Resend button. A fresh link or
+// code replaces the old one (they expire after 10 minutes). Once a minute per
+// member at most, so staff can't flood someone's DMs.
+const RESEND_COOLDOWN_MS = 60_000;
+const _lastResend = new Map(); // `${guildId}:${userId}` -> ms
+
+export async function resendVerification(client, guildId, userId) {
+  const key = `${guildId}:${userId}`;
+  const last = _lastResend.get(key) ?? 0;
+  if (Date.now() - last < RESEND_COOLDOWN_MS) {
+    return { sent: false, reason: 'cooldown', retryInS: Math.ceil((RESEND_COOLDOWN_MS - (Date.now() - last)) / 1000) };
   }
-  return true;
+  const member = await client.rest.get(`/guilds/${guildId}/members/${userId}`).catch(() => null);
+  if (!member) return { sent: false, reason: 'not-member' };
+  if (member.user?.bot) return { sent: false, reason: 'bot' };
+  const config = getAntiRaidConfig(guildId);
+  const result = await sendVerification(client, guildId, userId, member, config);
+  if (result.sent || result.reason === 'undeliverable') _lastResend.set(key, Date.now());
+  return { ...result, username: member.user?.username ?? null, mode: config?.verify_mode ?? 'web', channelId: config?.verify_channel_id ?? null, roleId: config?.verified_role_id ?? null };
+}
+
+// One sentence for staff, shared by the command and the dashboard.
+export function describeResend(r, userId, prefix = 'b!') {
+  const what = r.mode === 'dm' ? 'verification code' : 'verification link';
+  switch (r.sent ? r.via : r.reason) {
+    case 'dm':            return { ok: true,  text: `Sent <@${userId}> a new ${what} by DM. It works for 10 minutes.` };
+    case 'channel':       return { ok: true,  text: `Couldn't DM <@${userId}> (their DMs may be closed to Bloo), so the new ${what} was posted in <#${r.channelId}>.` };
+    case 'undeliverable': return { ok: false, text: r.channelId
+      ? `Couldn't DM <@${userId}>, and couldn't post in <#${r.channelId}> either. Check Bloo can send messages there.`
+      : `Couldn't DM <@${userId}> (their DMs may be closed to Bloo), and there's no verify channel to post it in. Set one with \`${prefix}antiraid channel #channel\`, then try again.` };
+    case 'verified':      return { ok: false, text: `<@${userId}> is already verified.` };
+    case 'off':           return { ok: false, text: `Captcha verification is off in this server. Turn it on with \`${prefix}antiraid on\`.` };
+    case 'no-role':       return { ok: false, text: `No verified role is set, so there's nothing to verify for. Set one with \`${prefix}antiraid role @Role\`.` };
+    case 'not-member':    return { ok: false, text: `<@${userId}> isn't in this server.` };
+    case 'bot':           return { ok: false, text: 'Bots don\'t need verifying.' };
+    case 'cooldown':      return { ok: false, text: `A new one was sent to <@${userId}> less than a minute ago. Try again in ${r.retryInS}s.` };
+    default:              return { ok: false, text: 'That didn\'t work. Please try again.' };
+  }
 }
 
 const DISCORD_EPOCH_MS = 1420070400000;

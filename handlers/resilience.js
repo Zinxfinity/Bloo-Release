@@ -62,6 +62,15 @@ export function recordSuccess(key) {
  */
 export function recordFailure(key, err, opts = {}) {
   const threshold = opts.threshold ?? DEFAULT_THRESHOLD;
+
+  // A rate limit (or utils/fluxerGuard.js holding a route back after one)
+  // says Fluxer is busy, not that this code is broken. Counting it got
+  // b!rolemenu quarantined on 2026-11-01 because its reply was paused.
+  if (err?.name === 'FluxerPausedError' || err?.name === 'RateLimitError' || err?.statusCode === 429) {
+    logger.warn(`[RESILIENCE] ${key} hit a Fluxer rate limit, not counted as a failure: ${err.message}`);
+    return { quarantined: entryFor(key).quarantined };
+  }
+
   const entry = entryFor(key);
 
   entry.count += 1;

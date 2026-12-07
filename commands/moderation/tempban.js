@@ -8,6 +8,7 @@ import {
 } from '../../handlers/banSystem.js';
 import { parseUserMention } from '@fluxerjs/core';
 import { Permissions } from '../../config/guildPermissions.js';
+import { explainFluxerError } from '../../utils/fluxerErrors.js';
 
 function parseDuration(str) {
   const match = str?.match(/^(\d+)(s|m|h|d)$/i);
@@ -21,6 +22,7 @@ export default {
   name: 'tempban',
   aliases: ['tb'],
   description: 'Ban a member for a set time. Bloo unbans them when it\'s up.',
+  example: '{prefix}tempban @Sam 7d Repeated spam\n{prefix}tempban 1234567890123456789 12h Cooling off',
   usage: '{prefix}tempban <@user|id> <duration> [reason]',
   requiredPermission: Permissions.KICK_MEMBERS,
 
@@ -83,7 +85,7 @@ export default {
     try {
       await performBanAction(client.rest, guildId, targetId, reason, 'temp', 1, durationS);
     } catch (err) {
-      return message.reply({ embeds: [Embed.danger(`Tempban failed: ${err.message}`).toJSON()] });
+      return message.reply({ embeds: [Embed.danger(`Tempban failed: ${explainFluxerError(err)}`).toJSON()] });
     }
     const { exceeded } = recordBan(guildId, executorId);
 

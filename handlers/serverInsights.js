@@ -86,7 +86,9 @@ export function recordJoin(guildId, name) {
 // on Bloo's own member record, fetched slowly in the background.
 export async function backfillJoinDates(client) {
   for (const g of client.guilds.cache.values()) q.known.run(g.id, g.name ?? null);
-  const missing = q.unknownJoins.all().map(r => r.guild_id);
+  // Only servers Bloo is still in: one it left answers 404 forever, and was
+  // asked about again on every start.
+  const missing = q.unknownJoins.all().map(r => r.guild_id).filter(id => client.guilds.cache.has(id));
   if (!missing.length) return;
   const botId = client.user?.id;
   if (!botId) return;

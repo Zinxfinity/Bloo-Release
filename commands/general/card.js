@@ -30,6 +30,7 @@ import {
   backgroundsEnabled, setBackgroundsEnabled,
 } from '../../handlers/cardBackgrounds.js';
 import { getUserXp, getUserRank, levelProgress, getLevelName } from '../../handlers/xpSystem.js';
+import { avatarUrl as cdnAvatar } from '../../config/instance.js';
 
 const attachmentsOf = message => Array.isArray(message.attachments)
   ? message.attachments
@@ -49,9 +50,13 @@ async function cardFor(client, guildId, userId, override = {}) {
     theme: profile.theme,
     background: profile.background,
     supporter: profile.supporter,
+    contributor: profile.contributor,
+    architect: profile.architect,
+    title: profile.title,
+    team: profile.team,
     username: user?.username ?? row?.display_name ?? userId,
     fallbackName: row?.display_name,
-    avatarUrl: user?.avatar ? `https://fluxerusercontent.com/avatars/${userId}/${user.avatar}.png?size=128` : null,
+    avatarUrl: cdnAvatar(userId, user?.avatar),
     xp, level, rank: getUserRank(guildId, userId) ?? 0,
     levelName: getLevelName(guildId, level),
     xpForNextLevel: next ?? xp, maxed: next == null, xpProgress: progress,
@@ -70,7 +75,7 @@ async function galleryFor(client, guildId, userId, override = {}) {
   return renderThemeGallery({
     username: user?.username ?? row?.display_name ?? 'You',
     fallbackName: row?.display_name,
-    avatarUrl: user?.avatar ? `https://fluxerusercontent.com/avatars/${userId}/${user.avatar}.png?size=128` : null,
+    avatarUrl: cdnAvatar(userId, user?.avatar),
     level: 12, rank: 1, xp: 18420, xpForNextLevel: 24000, xpProgress: 0.62,
     levelName: '✨ Your Level', nextLabel: 'Next Level',
     ...override,
@@ -81,6 +86,7 @@ export default {
   name: 'card',
   aliases: ['profilecard', 'rankcard'],
   description: 'Choose your rank card theme and background.',
+  example: '{prefix}card\n{prefix}card themes\n{prefix}card theme aurora\n{prefix}card preview',
   usage: '{prefix}card\n{prefix}card themes\n{prefix}card theme <name>\n{prefix}card preview',
   requiredPermission: null,
   internalAccess: true,
@@ -95,7 +101,7 @@ export default {
     try {
       if (!sub) {
         const p = getCardProfile(userId);
-        const on = backgroundsEnabled();
+        const on = backgroundsEnabled(userId);
         const bg = p.pending ? 'Waiting for review' : p.background ? 'Custom (approved)' : 'Theme default';
         const lines = [
           `**Theme:** ${RANK_CARD_THEMES[p.theme]}`,
@@ -145,7 +151,7 @@ export default {
           : 'Custom backgrounds are **off**. Nothing can be submitted, and cards show their theme background only. Approved backgrounds are kept for when you switch them back on.');
       }
 
-      if ((sub === 'background' || sub === 'bg') && !backgroundsEnabled()) {
+      if ((sub === 'background' || sub === 'bg') && !backgroundsEnabled(userId)) {
         return reply(message, 'info', `Custom backgrounds aren't available yet. You can still pick a theme with \`${prefix}card themes\`.`);
       }
 

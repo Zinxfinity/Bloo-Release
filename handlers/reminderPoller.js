@@ -1,5 +1,6 @@
 import db from '../db.js';
 import logger from '../utils/logger.js';
+import { isGuildBlocked } from './guildBlacklist.js';
 import * as resilience from './resilience.js';
 
 // ─── Schema ───────────────────────────────────────────────────────────────────
@@ -49,6 +50,7 @@ export function startReminderPoller(client) {
   const tick = async () => {
     const due = stmts.getDue.all();
     for (const reminder of due) {
+      if (isGuildBlocked(reminder.guild_id)) continue;
       stmts.markSent.run(reminder.id);
       try {
         // Try channel first, fall back to DM. Raw REST, not
@@ -63,7 +65,7 @@ export function startReminderPoller(client) {
             await client.rest.post(`/channels/${reminder.channel_id}/messages`, {
               body: {
                 content: `⏰ <@${reminder.user_id}>, ${reminder.message}`,
-                allowed_mentions: { parse: [], users: [reminder.user_id] },
+                allowed_mentions: { users: [reminder.user_id] }, // no `parse`: Fluxer refuses it alongside `users`
               },
             });
             sent = true;

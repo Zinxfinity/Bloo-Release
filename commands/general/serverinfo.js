@@ -1,10 +1,12 @@
 import { EmbedBuilder } from '@fluxerjs/core';
 import { COLORS } from '../../config/embeds.js';
+import { guildIconUrl } from '../../config/instance.js';
 
 export default {
   name: 'serverinfo',
   aliases: ['si', 'server'],
   description: 'Show information about this server.',
+  example: '{prefix}serverinfo',
   usage: '{prefix}serverinfo',
   requiredPermission: null,
 
@@ -61,7 +63,7 @@ export default {
 
     if (guild.icon) {
       const raw = embed.toJSON();
-      raw.thumbnail = { url: `https://fluxerusercontent.com/icons/${guild.id}/${guild.icon}.png` };
+      raw.thumbnail = { url: guildIconUrl(guild.id, guild.icon) };
       return message.reply({ embeds: [raw] });
     }
 

@@ -39,6 +39,7 @@ export default {
   name: 'autorole',
   aliases: ['joinrole'],
   description: 'Give new members a role as soon as they join.',
+  example: '{prefix}autorole @Members\n{prefix}autorole bots on\n{prefix}autorole off',
   usage: '{prefix}autorole [@Role | off | bots <on|off>]',
   category: 'moderation',
 

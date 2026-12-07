@@ -120,17 +120,18 @@ export default {
   name: 'lockdown',
   aliases: ['lock', 'unlock', 'lift'],
   description: 'Stop members talking in a channel, a category or the whole server, and unlock it again.',
+  example: '{prefix}lockdown #general Raid in progress\n{prefix}lockdown all Raid in progress\n{prefix}lockdown unlock #general\n{prefix}lockdown lift all',
   usage: '{prefix}lockdown [#channel|all|<category>] [reason]\n{prefix}lockdown unlock [#channel|all]\n{prefix}lockdown lift [all]',
   requiredPermission: Permissions.BAN_MEMBERS,
 
   cooldown: 5,
 
-  async execute({ message, args, prefix, client }) {
+  async execute({ message, args, prefix, client, invokedName }) {
     const guildId   = message.guildId;
     const channelId = message.channelId;
     if (!guildId) return;
 
-    const cmdName = message.content.slice(prefix?.length ?? 2).trim().split(/\s+/)[0].toLowerCase();
+    const cmdName = invokedName ?? message.content.slice(prefix?.length ?? 2).trim().split(/\s+/)[0].toLowerCase();
     const sub     = args[0]?.toLowerCase();
 
     // Unlock / lift subcommand
@@ -158,7 +159,8 @@ export default {
 
     // Category lockdown: if arg is not a channel mention and not empty, treat as category name/id
     if (args[0] && !channelArgMatch) {
-      const allChannels = await client.rest.get(`/guilds/${guildId}/channels`).catch(() => []);
+      const fetched     = await client.rest.get(`/guilds/${guildId}/channels`).catch(() => []);
+      const allChannels = Array.isArray(fetched) ? fetched : [];
       const categories  = allChannels.filter(c => c.type === 4);
       const cat = categories.find(c =>
         c.id === args[0] || c.name.toLowerCase() === args[0].toLowerCase()

@@ -24,10 +24,13 @@ export default {
     }
     if (!guildId) return;
 
+    // One log entry for the whole purge (handlers/messageLogger.js), not one
+    // per message: a 100-message purge used to post 100 log entries.
     if (!_logMessageDelete) {
       const mod = await import('../../handlers/messageLogger.js').catch(() => null);
-      _logMessageDelete = mod?.logMessageDelete ?? (() => {});
+      _logMessageDelete = mod?.logBulkDelete ?? (() => {});
     }
+    try { await _logMessageDelete(client, guildId, channelId, ids, messages ?? []); } catch { /* non-fatal */ }
     if (!_handleStarredDelete) {
       const mod = await import('../../handlers/starboard.js').catch(() => null);
       _handleStarredDelete = mod?.handleStarredMessageDelete ?? (() => {});
@@ -41,10 +44,7 @@ export default {
     // (author resolution, starboard lookup), no reason to burst them all at
     // once against rate limits for what's a background logging concern.
     for (let i = 0; i < ids.length; i++) {
-      const id      = ids[i];
-      const partial = messages?.[i] ?? { id, channelId };
-      try { await _logMessageDelete(client, partial, guildId); } catch { /* non-fatal */ }
-      try { await _handleStarredDelete(client, guildId, id, channelId); } catch { /* non-fatal */ }
+      try { await _handleStarredDelete(client, guildId, ids[i], channelId); } catch { /* non-fatal */ }
     }
   },
 };

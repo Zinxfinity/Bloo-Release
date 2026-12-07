@@ -18,6 +18,7 @@ import {
 } from '../../../handlers/linkScanner.js';
 import { registerPagination } from '../../../handlers/paginationManager.js';
 import { handleEnforce } from './enforce.js';
+import { mediaHosts } from '../../../config/instance.js';
 
 const DOMAINS_PER_PAGE = 15;
 
@@ -39,6 +40,7 @@ export default {
   name: 'links',
   aliases: ['linkscanner', 'linkscan'],
   description: 'Block links except from sites you allow, with optional punishments for repeat posters.',
+  example: '{prefix}links on\n{prefix}links allow youtube.com\n{prefix}links deny youtube.com\n{prefix}links channel add #media\n{prefix}links status',
   usage: '{prefix}links <on|off|status|allow|deny|channel|enforce> [args]',
   category: 'moderation',
 
@@ -195,11 +197,8 @@ export default {
         try {
           // Restrict fetch to Fluxer's CDN, attachments coming from elsewhere are not platform-validated.
           const parsed = new URL(attachment.url);
-          const allowedHosts = new Set([
-            'cdn.fluxer.app',
-            'fluxerusercontent.com',
-            'fluxerstatic.com',
-          ]);
+          // Fluxer's own CDNs, or the self-hosted instance's (config/instance.js).
+          const allowedHosts = new Set(['cdn.fluxer.app', ...mediaHosts()]);
           if (!allowedHosts.has(parsed.hostname)) {
             await message.reply({ embeds: [Embed.danger('Untrusted Attachment').setDescription('Attachment must be hosted on Fluxer.').toJSON()] }).catch(() => {});
             return;

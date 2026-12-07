@@ -5,9 +5,15 @@
 // means this works from the dashboard process too, which has no gateway
 // client to fetch a channel through.
 import logger from '../utils/logger.js';
+import { isNetworkError, describeNetworkError } from '../utils/fluxerGuard.js';
 
 const WEBHOOK_URL = process.env.ERROR_WEBHOOK_URL;
 const COLOR       = 0xef4444;
+const RETRY_AFTER_MS = 60_000;
+// When the webhook can't be reached, hold reports for a minute. Each attempt
+// otherwise waits on a dead connection and logs its own failure, and a report
+// can't get out that way anyway.
+let unreachableUntil = 0;
 
 /**
  * @param {string} category Human-readable label shown in the embed title,
@@ -18,8 +24,12 @@ const COLOR       = 0xef4444;
  */
 export async function reportError(category, payload = {}) {
   if (!WEBHOOK_URL) return;
+  if (Date.now() < unreachableUntil) return;
 
   const { title, guildId, command, userId, extra, error } = payload;
+  // A lost connection is logged and the watchdog alerts on it. Reporting it
+  // would mean sending it over the connection that just failed.
+  if (isNetworkError(error)) return;
 
   let description = '';
   if (guildId)  description += `**Guild:** \`${guildId}\`\n`;
@@ -47,6 +57,11 @@ export async function reportError(category, payload = {}) {
       signal: AbortSignal.timeout(8000),
     });
   } catch (sendErr) {
-    logger.error('[REPORTER] Failed to send error report:', sendErr);
+    if (isNetworkError(sendErr)) {
+      unreachableUntil = Date.now() + RETRY_AFTER_MS;
+      logger.warn(`[REPORTER] Can't reach the error webhook, holding reports for ${RETRY_AFTER_MS / 1000}s: ${describeNetworkError(sendErr)}`);
+    } else {
+      logger.error('[REPORTER] Failed to send error report:', sendErr);
+    }
   }
 }

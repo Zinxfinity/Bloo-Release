@@ -1,0 +1,89 @@
+{
+  "bloo_settings": 1,
+  "exported_at": "2026-11-12T00:00:00.000Z",
+  "source": null,
+  "template": {
+    "id": "gaming",
+    "name": "Gaming community",
+    "description": "A busy public server: firm automod, levels with a level-up channel, a welcome card, a starboard and full mod logging."
+  },
+  "areas": {
+    "general": {
+      "modlog_channel_id": {
+        "$ref": "channel",
+        "name": "mod-log",
+        "type": 0
+      }
+    },
+    "automod": {
+      "enabled": 1,
+      "spam_threshold": 5,
+      "spam_window_s": 5,
+      "spam_action": "mute",
+      "caps_threshold": 70,
+      "caps_min_length": 10,
+      "caps_action": "warn",
+      "mention_threshold": 5,
+      "mention_action": "warn",
+      "emoji_threshold": 12,
+      "emoji_action": "delete",
+      "invite_action": "delete",
+      "log_channel_id": {
+        "$ref": "channel",
+        "name": "mod-log",
+        "type": 0
+      }
+    },
+    "welcome": {
+      "welcome_enabled": 1,
+      "welcome_channel_id": {
+        "$ref": "channel",
+        "name": "welcome",
+        "type": 0
+      },
+      "welcome_message": "Welcome {user} to **{server}**! Grab your roles and say hi. You are member #{count}.",
+      "welcome_card": 1,
+      "card_title": "Welcome, {name}!",
+      "card_subtitle": "You are member #{count} of {server}"
+    },
+    "xp": {
+      "enabled": 1,
+      "levels_enabled": 1,
+      "levelup_notify": 1,
+      "levelup_channel": {
+        "$ref": "channel",
+        "name": "level-ups",
+        "type": 0
+      },
+      "levelup_message": "GG {user}, you reached level **{level}**!",
+      "xp_min": 15,
+      "xp_max": 25,
+      "xp_cooldown_s": 60
+    },
+    "starboard": {
+      "enabled": 1,
+      "channel_id": {
+        "$ref": "channel",
+        "name": "starboard",
+        "type": 0
+      },
+      "threshold": 5,
+      "emoji": "⭐",
+      "self_star": 0,
+      "ignore_bots": 1
+    },
+    "modlog": {
+      "log_joins": 1,
+      "log_leaves": 1,
+      "log_bans": 1,
+      "log_kicks": 1,
+      "log_mutes": 1,
+      "log_warns": 1,
+      "log_role_changes": 1,
+      "log_nick_changes": 1,
+      "log_msg_delete": 1,
+      "log_msg_edit": 1,
+      "log_style": "detailed"
+    }
+  }
+}

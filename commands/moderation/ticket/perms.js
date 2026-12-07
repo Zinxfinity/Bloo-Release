@@ -17,6 +17,7 @@ import {
   getTicketByChannel, getTicketConfig, setTicketField, ticketSupportRoles,
   TICKET_PERMS, ticketPermKey, openerPermKeys, setOpenerPerm,
 } from '../../../handlers/ticketSystem/index.js';
+import { explainFluxerError } from '../../../utils/fluxerErrors.js';
 
 const list = () => Object.entries(TICKET_PERMS).map(([k, p]) => `\`${k}\` (${p.label.toLowerCase()})`).join(', ');
 
@@ -73,7 +74,7 @@ export async function handleAllowDeny({ message, client, guildId, prefix, subCmd
   try {
     await setOpenerPerm(client, message.channelId, ticket.user_id, key, on);
   } catch (err) {
-    return reply(Embed.warning(`Couldn't change the channel's permissions: ${err.message}. Bloo needs Manage Channels (or Manage Roles) here.`));
+    return reply(Embed.warning(`Couldn't change the channel's permissions: ${explainFluxerError(err)}`));
   }
   return reply(Embed.success(`<@${ticket.user_id}> can ${on ? 'now' : 'no longer'} ${TICKET_PERMS[key].label.toLowerCase()} in this ticket.`));
 }

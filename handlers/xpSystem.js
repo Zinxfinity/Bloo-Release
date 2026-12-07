@@ -1,12 +1,15 @@
 import db from '../db.js';
 import { getMemberRoleIds } from '../config/guildPermissions.js';
+import { isGuildBlocked } from './guildBlacklist.js';
 import logger from '../utils/logger.js';
+import { changeRole } from './roleQueue.js';
 import * as resilience from './resilience.js';
 import { EmbedBuilder } from '@fluxerjs/core';
 // Also runs user_preferences' CREATE TABLE as a side effect of import,
 // which must happen before the leaderboard/rank prepared statements below
 // compile, they reference that table in a NOT IN subquery.
 import { wantsLevelupPing } from './userPreferences.js';
+import { recordLevelUp } from './levelUpLog.js';
 
 // ─── Schema ───────────────────────────────────────────────────────────────────
 db.exec(`
@@ -476,6 +479,7 @@ export async function handleXpMessage(client, message) {
     // accumulating (so nothing here needs gating) but nobody sees a
     // level-up message or earns a role.
     if (config.levels_enabled ?? 1) {
+      recordLevelUp(guildId, userId, newLevel); // for the weekly recap
       await handleLevelUp(client, message, guildId, userId, oldLevel, newLevel, newXp, config);
     }
   }
@@ -552,22 +556,102 @@ function hexToInt(hex) {
 // level 5 role. removeHigher also takes away roles for levels above `level`
 // (after XP was taken away); a plain level-up never needs that. `have` is the
 // member's current role IDs when known, so only real changes are sent.
+// The dashboard's old "+ Role" prompt saved whatever was typed, so a few rows
+// hold a role's name ("Trusted Member") instead of its ID, and Fluxer refuses
+// those with "Invalid form body" every time someone levels up. Repairs the row
+// if a role of that name exists, otherwise leaves it out and says so once.
+const _badRewardWarned = new Set();
+function usableRewards(client, guildId, rewards) {
+  if (rewards.every(r => /^\d{15,25}$/.test(String(r.role_id)))) return rewards;
+  const roles = client?.guilds?.get?.(guildId)?.roles;
+  const out = [];
+  for (const r of rewards) {
+    if (/^\d{15,25}$/.test(String(r.role_id))) { out.push(r); continue; }
+    const wanted = String(r.role_id).trim().toLowerCase();
+    const match = roles?.size ? [...roles.values()].filter(x => x.name?.toLowerCase() === wanted) : [];
+    if (match.length === 1) {
+      db.prepare(`UPDATE OR IGNORE xp_level_roles SET role_id = ? WHERE guild_id = ? AND level = ? AND role_id = ?`)
+        .run(match[0].id, guildId, r.level, r.role_id);
+      out.push({ ...r, role_id: match[0].id });
+      continue;
+    }
+    const key = `${guildId}:${r.level}:${r.role_id}`;
+    if (!_badRewardWarned.has(key)) {
+      _badRewardWarned.add(key);
+      logger.warn(`[XP] Level ${r.level} reward in ${guildId} is "${r.role_id}", which isn't a role. Remove it and add the real role in the dashboard or with b!xp rolereward.`);
+    }
+  }
+  return out;
+}
+
+// ─── Repairing stored rewards (2026-11-16) ────────────────────────────────────
+// usableRewards() above only repairs a server's rewards when someone there
+// levels up, and a reward that can't be repaired (a name no role has, or a
+// value like "1") was skipped with a log line nobody sees. This runs once
+// shortly after start: it repairs what it can for every server, and tells the
+// owner which rewards are broken with a server notice, taken down once
+// they're fixed (checkRewardNotice, called after any reward change).
+export const REWARD_NOTICE_KEY = 'xp-bad-rewards';
+const SNOWFLAKE_ID = /^\d{15,25}$/;
+const badRewardRows = guildId => db.prepare(`SELECT level, role_id FROM xp_level_roles WHERE guild_id = ? ORDER BY level`).all(guildId)
+  .filter(r => !SNOWFLAKE_ID.test(String(r.role_id)));
+
+export async function checkRewardNotice(client, guildId) {
+  const { sendServerNotice, clearServerNotice } = await import('./serverNotices.js');
+  const bad = badRewardRows(guildId);
+  if (!bad.length) { clearServerNotice(guildId, REWARD_NOTICE_KEY); return 0; }
+  const prefix = process.env.PREFIX || 'b!';
+  await sendServerNotice(client, {
+    guildId, key: REWARD_NOTICE_KEY, type: 'update',
+    title: 'Some level rewards need a quick fix',
+    body: [
+      ...bad.slice(0, 8).map(r => `• Level ${r.level}: "${r.role_id}" isn't a role in this server, so nobody gets it.`),
+      ...(bad.length > 8 ? [`• …and ${bad.length - 8} more.`] : []),
+      '',
+      `**To fix it:** on the dashboard's XP page under Levels, remove the broken reward and add the role again. Or use \`${prefix}xp rolereward remove <level> <what it says above>\`, then \`${prefix}xp rolereward add <level> @role\`.`,
+    ].join('\n'),
+  });
+  return bad.length;
+}
+
+export async function repairRewardRoles(client) {
+  const guilds = [...new Set(db.prepare(`SELECT guild_id, role_id FROM xp_level_roles`).all()
+    .filter(r => !SNOWFLAKE_ID.test(String(r.role_id))).map(r => r.guild_id))];
+  let repaired = 0, broken = 0;
+  for (const guildId of guilds) {
+    const guild = client.guilds?.get?.(guildId);
+    if (!guild?.roles?.size || isGuildBlocked(guildId)) continue; // not loaded, not here, or blacklisted
+    const before = badRewardRows(guildId).length;
+    usableRewards(client, guildId, stmts.getRoleRewards.all(guildId)); // repairs names that match one role
+    const after = await checkRewardNotice(client, guildId).catch(err => { logger.warn(`[XP] Reward notice for ${guildId} failed: ${err.message}`); return badRewardRows(guildId).length; });
+    repaired += before - after; broken += after;
+    await new Promise(r => setTimeout(r, 1_000));
+  }
+  if (repaired || broken) logger.info(`[XP] Reward check: ${repaired} reward(s) repaired to role IDs, ${broken} still broken (owners told).`);
+  return { repaired, broken };
+}
+
+export function startRewardRoleRepair(client, { delayMs = 150_000 } = {}) {
+  setTimeout(() => { repairRewardRoles(client).catch(err => logger.warn('[XP] Reward repair failed:', err.message)); }, delayMs).unref?.();
+}
+
 async function applyRewardRoles(client, guildId, userId, level, config, { removeHigher = false, have = null } = {}) {
   const result = { given: 0, removed: 0, failed: 0 };
   if (!(config.role_rewards ?? 1)) return result;
-  const rewards  = stmts.getRoleRewards.all(guildId);
+  const rewards  = usableRewards(client, guildId, stmts.getRoleRewards.all(guildId));
   const reached  = rewards.filter(r => r.level <= level);
   const topLevel = reached.length ? reached[reached.length - 1].level : null;
   const keep     = config.stack_roles ? reached : reached.filter(r => r.level === topLevel);
   const keepIds  = new Set(keep.map(r => r.role_id));
   const drop     = rewards.filter(r => !keepIds.has(r.role_id) && (r.level <= level ? !config.stack_roles : removeHigher));
 
-  // Failures are logged: the usual cause is Bloo's own role sitting below the
-  // reward role (or missing Manage Roles), which used to fail with no trace.
+  // Through roleQueue.changeRole: a role Fluxer refuses for permissions
+  // (Bloo's role below the reward role, or no Manage Roles) is locked and the
+  // owner told once, instead of a warning for every member who levels up.
   for (const r of keep) {
     if (have?.has(r.role_id)) continue;
     try {
-      await client.rest.put(`/guilds/${guildId}/members/${userId}/roles/${r.role_id}`);
+      if (await changeRole(client, guildId, userId, r.role_id, true) === 'locked') { result.failed++; continue; }
       result.given++;
     } catch (err) {
       result.failed++;
@@ -577,7 +661,7 @@ async function applyRewardRoles(client, guildId, userId, level, config, { remove
   for (const r of drop) {
     if (have && !have.has(r.role_id)) continue;
     try {
-      await client.rest.delete(`/guilds/${guildId}/members/${userId}/roles/${r.role_id}`);
+      if (await changeRole(client, guildId, userId, r.role_id, false) === 'locked') { result.failed++; continue; }
       result.removed++;
     } catch (err) {
       result.failed++;
@@ -629,7 +713,7 @@ export async function syncRewardRoles(client, guildId, onProgress = null) {
   if (_syncing.has(guildId)) return { busy: true };
   const config = getXpConfig(guildId);
   if (!(config.levels_enabled ?? 1) || !(config.role_rewards ?? 1)) return { off: true };
-  const rewards = stmts.getRoleRewards.all(guildId);
+  const rewards = usableRewards(client, guildId, stmts.getRoleRewards.all(guildId));
   if (!rewards.length) return { noRewards: true };
 
   _syncing.add(guildId);
@@ -880,6 +964,7 @@ export function runXpDecay(nowSeconds = Math.floor(Date.now() / 1000), guildFilt
   const dropped = [];
   for (const cfg of stmts.decayGuilds.all()) {
     if (guildFilter && !guildFilter.has(cfg.guild_id)) continue;
+    if (isGuildBlocked(cfg.guild_id)) continue;
     const interval = Math.max(1, cfg.decay_interval_days ?? 7) * 86400;
     const rate     = Math.max(0, Math.min(100, cfg.decay_rate_pct ?? 0)) / 100;
     const cutoff   = nowSeconds - interval;

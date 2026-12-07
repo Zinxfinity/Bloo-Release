@@ -44,6 +44,7 @@ import {
   createEmbedMessage, updateEmbedMessage, publishEmbedMessage, deleteEmbedMessage,
   getEmbedMessage, listEmbedMessages, EmbedMessageError,
 } from '../../handlers/embedMessages.js';
+import { explainFluxerError } from '../../utils/fluxerErrors.js';
 
 const PERM_NAMES = new Map([
   [Permissions.KICK_MEMBERS,     'Kick Members'],
@@ -117,6 +118,7 @@ export default {
   name: 'embed',
   aliases: ['say', 'embedsay'],
   description: 'Post an embed and edit it later. Saved embeds are also on the dashboard\'s Embed Messages page.',
+  example: '{prefix}embed #3fa9f5 Server rules ;; Be kind and keep it on topic. >> #rules\n{prefix}embed list\n{prefix}embed edit 3 footer Updated every week\n{prefix}embed field 3 add Rule 1 ;; Be kind\n{prefix}embed post 3 #rules',
   usage: '{prefix}embed [colour] <title> ;; <description> [>> #channel]\n{prefix}embed list\n{prefix}embed edit <id> <title|description|colour|image|thumbnail|footer|author|link|text|timestamp> <value|off>\n{prefix}embed field <id> add <name> ;; <value>\n{prefix}embed post <id> [#channel]\n{prefix}embed delete <id> [keep]',
   category: 'utility',
   requiredPermission: Permissions.KICK_MEMBERS,
@@ -224,7 +226,7 @@ export default {
       await publishEmbedMessage(client, guildId, id, targetChannelId);
     } catch (err) {
       if (id) deleteEmbedMessage(client, guildId, id, { keepPost: true }).catch(() => {});
-      await message.reply({ embeds: [Embed.danger('Send Failed').setDescription(err instanceof EmbedMessageError ? err.message : `Could not post to <#${targetChannelId}>: ${err.message}`).toJSON()] }).catch(() => {});
+      await message.reply({ embeds: [Embed.danger('Send Failed').setDescription(err instanceof EmbedMessageError ? err.message : `Could not post to <#${targetChannelId}>: ${explainFluxerError(err)}`).toJSON()] }).catch(() => {});
       return;
     }
 
@@ -295,7 +297,7 @@ async function handleSaved(message, client, PREFIX, guildId, sub, rest) {
       if (action === 'add' || action === 'addinline') {
         const text = parseNewlines(rest.slice(2).join(' '));
         const sep = text.indexOf(';;');
-        if (sep === -1) return reply(Embed.warning(`Usage: \`${PREFIX}embed field ${id} add Name ;; Value\` (\`addinline\` for side by side)`));
+        if (sep === -1) return reply(Embed.warning(`Usage: \`${PREFIX}embed field ${id} add Name ;; Value\` (\`addinline\` for side by side). Either side can be left empty, for a field with just a name or just a value. A name can be up to 256 characters and a value up to 1024.`));
         fields = [...fields, { name: text.slice(0, sep).trim(), value: text.slice(sep + 2).trim(), inline: action === 'addinline' }];
       } else if (action === 'remove') {
         const n = Number(rest[2]);

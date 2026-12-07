@@ -108,7 +108,7 @@ export async function sendDmCaptcha(client, member, guildId, userId, config) {
     dmError = err;
   }
 
-  if (dmSent) return;
+  if (dmSent) return 'dm';
 
   // Dashboard's own copy for this mode promises "if their DMs are closed,
   // Bloo posts a prompt in your verify channel instead" (the Verify
@@ -136,11 +136,14 @@ export async function sendDmCaptcha(client, member, guildId, userId, config) {
         body: { content: `<@${userId}>`, embeds: [fallbackEmbed.toJSON()] },
       });
       logger.warn(`[ANTIRAID] DM captcha failed for ${userId} in ${guildId} (${dmError?.message ?? 'unknown error'}), posted channel fallback instead`);
+      return 'channel';
     } catch (err) {
       logger.warn(`[ANTIRAID] DM captcha failed for ${userId} in ${guildId} (${dmError?.message ?? 'unknown error'}), AND channel fallback also failed: ${err.message}`);
+      return 'none';
     }
   } else {
     logger.warn(`[ANTIRAID] DM captcha failed for ${userId} in ${guildId} (${dmError?.message ?? 'unknown error'}) and no verify channel set, member has no way to verify`);
+    return 'none';
   }
 }
 

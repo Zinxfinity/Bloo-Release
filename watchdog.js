@@ -47,6 +47,7 @@ import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import Database from 'better-sqlite3';
 import { fullTimestamp, humanizeGap, formatBytes } from './utils/format.js';
+import { postAndPublish } from './utils/announcePublish.js';
 
 const __dirname     = dirname(fileURLToPath(import.meta.url));
 const HEARTBEAT_FILE = join(__dirname, 'data', 'heartbeat');
@@ -183,15 +184,25 @@ const PUBLIC_MESSAGES = {
   up:          { title: '✅ Bloo is back online',                    color: 0x4ade80, desc: 'Service has been restored.' },
 };
 
+// Public alerts are also published when the public channel is an announcement
+// channel, so servers following it hear that Bloo is down (utils/
+// announcePublish.js). Down and crash-loop are published; "back online" only
+// when its outage was, so followers never get a recovery for an outage they
+// didn't hear about; "reconnecting" blips are posted but not published.
+const PUBLISH_STATUSES = new Set(['down', 'crash-loop']);
+let outagePublished = false;
+
 async function alert(status, detail, { suppressPublic = false } = {}) {
   const pub = PUBLIC_MESSAGES[status];
-  if (pub && !suppressPublic) {
-    await postWebhook(WEBHOOK_PUBLIC, {
-      title: pub.title,
-      description: pub.desc,
-      color: pub.color,
-      timestamp: new Date().toISOString(),
-    });
+  if (pub && !suppressPublic && WEBHOOK_PUBLIC) {
+    const publish = PUBLISH_STATUSES.has(status) || (status === 'up' && outagePublished);
+    await postAndPublish(WEBHOOK_PUBLIC, {
+      username: WEBHOOK_NAME,
+      avatar_url: AVATAR_URL,
+      embeds: [{ title: pub.title, description: pub.desc, color: pub.color, timestamp: new Date().toISOString() }],
+    }, { publish, label: 'outage notice', log: { warn: (...a) => log(...a) } });
+    if (PUBLISH_STATUSES.has(status)) outagePublished = true;
+    if (status === 'up') outagePublished = false;
   }
 
   await postWebhook(WEBHOOK_PRIVATE, {

@@ -11,6 +11,7 @@
 //  !rr clear <messageId>                     , remove all mappings on a message
 //  !rr relink <oldMessageId> <newMessageId>  , move all mappings to a different message
 //  !rr list [messageId]                      , list guild or message mappings
+//  !rr keep [on | off]                       , keep members' reactions after a pick
 //
 //  Gate 1 : accessLevel 0    , Everyone bot access
 //  Gate 2 : requiredPermission BAN_MEMBERS, configurable per guild
@@ -31,6 +32,8 @@ import {
   getMappings,
   getAllForGuild,
   relinkMessage,
+  getKeepReactions,
+  setKeepReactions,
 } from '../../handlers/reactionRoles.js';
 
 function normaliseEmoji(raw) {
@@ -114,7 +117,8 @@ export default {
   name: 'rr',
   aliases: ['reactionrole'],
   description: 'Give members a role when they react to a message with a chosen emoji.',
-  usage: '{prefix}rr <add | remove | clear | list> [args]',
+  example: '{prefix}rr add 1234567890123456789 ✅ @Verified\n{prefix}rr remove 1234567890123456789 ✅\n{prefix}rr list\n{prefix}rr keep on\n{prefix}rr relink 1234567890123456789 1234567890123456780',
+  usage: '{prefix}rr <add | remove | clear | list> [args]\n{prefix}rr relink <old message id> <new message id>\n{prefix}rr keep [on | off]',
   category: 'moderation',
 
   requiredPermission: Permissions.BAN_MEMBERS,
@@ -389,18 +393,46 @@ export default {
         break;
       }
 
+      // ── !rr keep [on | off] ──────────────────────────
+      // Server-wide, covers role menus too. Same setting as the dashboard's
+      // Keep Reactions switch.
+      case 'keep': {
+        const want = rest[0]?.toLowerCase();
+        if (!want) {
+          const on = getKeepReactions(guildId);
+          const desc = on
+            ? `**On.** Members' reactions stay after they pick a role, and removing the reaction takes the role off.\n\nTurn off: \`${PREFIX}rr keep off\``
+            : `**Off.** Bloo clears each reaction after the pick, and reacting again takes the role off.\n\nTurn on: \`${PREFIX}rr keep on\``;
+          await message.reply({ embeds: [Embed.info('🎭  Keep Reactions').setDescription(desc).toJSON()] }).catch(() => {});
+          return;
+        }
+        if (!['on', 'off'].includes(want)) {
+          await message.reply({ embeds: [Embed.danger('Usage').setDescription(`\`${PREFIX}rr keep on\` or \`${PREFIX}rr keep off\``).toJSON()] }).catch(() => {});
+          return;
+        }
+        const on = setKeepReactions(guildId, want === 'on');
+        const desc = on
+          ? 'Members\' reactions now stay on reaction role and role menu messages. Removing a reaction takes its role off.'
+          : 'Bloo now clears each reaction after a pick, and reacting again takes the role off. Reactions already on messages stay until someone removes them.';
+        await message.reply({ embeds: [Embed.success(on ? 'Reactions Kept' : 'Reactions Cleared').setDescription(desc).toJSON()] }).catch(() => {});
+        break;
+      }
+
       // ── default: show reference ───────────────────────
       default:
         await message.reply({
           embeds: [
             Embed.info('🎭  Reaction Roles: Reference')
-              .setDescription('Map emoji reactions to roles. Users react to gain the role, unreact to lose it.')
+              .setDescription(getKeepReactions(guildId)
+                ? 'Map emoji reactions to roles. Members react to get the role and remove the reaction to lose it (Keep Reactions is on).'
+                : 'Map emoji reactions to roles. Members react to get the role, and Bloo clears the reaction. Reacting again takes the role off.')
               .addFields(
                 { name: `\`${PREFIX}rr add <messageId> <emoji> <@role>\``,  value: 'Add or overwrite a reaction → role mapping', inline: false },
                 { name: `\`${PREFIX}rr remove <messageId> <emoji>\``,        value: 'Remove one mapping from a message',          inline: false },
                 { name: `\`${PREFIX}rr clear <messageId>\``,                 value: 'Remove all mappings from a message',         inline: false },
                 { name: `\`${PREFIX}rr relink <oldMsgId> <newMsgId>\``,      value: 'Move all mappings to a different message',   inline: false },
                 { name: `\`${PREFIX}rr list [messageId]\``,                  value: 'List all guild mappings or one message',     inline: false },
+                { name: `\`${PREFIX}rr keep [on | off]\``,                  value: 'Keep members\' reactions after a pick (covers role menus too)', inline: false },
               )
               .toJSON(),
           ],

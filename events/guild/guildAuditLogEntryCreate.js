@@ -14,6 +14,8 @@
 
 import { Events } from '@fluxerjs/core';
 import { recordCase, getCasesForUser } from '../../handlers/modLog.js';
+import { rememberAudit } from '../../handlers/logging/audit.js';
+import { logFromAudit } from '../../handlers/logging/server.js';
 
 // Fluxer audit log action types (@fluxerjs/types AuditLogActionType).
 const MEMBER_KICK = 20, MEMBER_BAN_ADD = 22, MEMBER_BAN_REMOVE = 23, MEMBER_UPDATE = 24;
@@ -38,6 +40,11 @@ export default {
   once: false,
 
   async execute(client, entry) {
+    // Logs (handlers/logging): kept a minute so they can say who did what,
+    // and the kinds that only exist in the audit log are posted from here.
+    rememberAudit(entry);
+    logFromAudit(client, entry).catch(() => {});
+
     const guildId = entry?.guildId;
     const targetId = entry?.targetId;
     if (!guildId || !targetId) return;

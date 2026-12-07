@@ -1,5 +1,6 @@
 import { Events } from '@fluxerjs/core';
 import { emojiKey, sameEmoji, getRoleId, isReactionSuppressed } from '../../handlers/reactionRoles.js';
+import { changeRole } from '../../handlers/roleQueue.js';
 
 let _getMenuByMessage  = null;
 let _getMenuEntries    = null;
@@ -50,9 +51,7 @@ export default {
     const simpleRoleId = getRoleId(guildId, messageId, key);
     if (simpleRoleId) {
       try {
-        await client.rest.delete(
-          `/guilds/${guildId}/members/${userId}/roles/${simpleRoleId}`
-        );
+        await changeRole(client, guildId, userId, simpleRoleId, false); // queued if Fluxer has it paused
       } catch { /* best effort */ }
       return;
     }
@@ -72,9 +71,7 @@ export default {
     if (!entry) return;
 
     try {
-      await client.rest.delete(
-        `/guilds/${guildId}/members/${userId}/roles/${entry.role_id}`
-      );
+      await changeRole(client, guildId, userId, entry.role_id, false);
     } catch { /* best effort */ }
   },
 };

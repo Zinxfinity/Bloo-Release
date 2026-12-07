@@ -2,11 +2,13 @@ import { EmbedBuilder } from '@fluxerjs/core';
 import { COLORS } from '../../config/embeds.js';
 import { isStaff } from '../../handlers/staffSystem.js';
 import { parseUserMention } from '@fluxerjs/core';
+import { avatarUrl as cdnAvatar } from '../../config/instance.js';
 
 export default {
   name: 'userinfo',
   aliases: ['ui', 'whois'],
   description: 'Show information about a member.',
+  example: '{prefix}userinfo\n{prefix}userinfo @Sam',
   usage: '{prefix}userinfo [@user|id]',
   requiredPermission: null,
 
@@ -49,7 +51,7 @@ export default {
 
     const raw = embed.toJSON();
     if (user.avatar) {
-      raw.thumbnail = { url: `https://fluxerusercontent.com/avatars/${user.id}/${user.avatar}.png?size=128` };
+      raw.thumbnail = { url: cdnAvatar(user.id, user.avatar) };
     }
 
     await message.reply({ embeds: [raw] });

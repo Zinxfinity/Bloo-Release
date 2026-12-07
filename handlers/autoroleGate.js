@@ -7,6 +7,7 @@
 // Takes a db handle so the bot process and the dashboard process (web
 // captcha completion in dashboard/routes/verify.js) decide the same way on
 // their own connections.
+import { changeRole } from './roleQueue.js';
 
 // True when the auto-role should be held back at join for this member.
 export function autoroleWaitsForVerification(db, guildId, isBot = false) {
@@ -30,6 +31,7 @@ export function autoroleAfterVerification(db, guildId) {
 export async function giveHeldAutorole(client, db, guildId, userId) {
   const roleId = autoroleAfterVerification(db, guildId);
   if (!roleId) return;
-  try { await client.rest.put(`/guilds/${guildId}/members/${userId}/roles/${roleId}`); }
+  // Queued and given once it lifts if Fluxer has role changes paused.
+  try { await changeRole(client, guildId, userId, roleId, true); }
   catch { /* the member is still verified; a missing auto-role shows up in their roles */ }
 }

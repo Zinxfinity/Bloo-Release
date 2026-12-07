@@ -17,7 +17,7 @@
 import db from '../db.js';
 import logger from '../utils/logger.js';
 import { COLORS } from '../config/embeds.js';
-import { addContributor } from './contributors.js';
+import { creditContributor } from './contributors.js';
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS suggestions (
@@ -68,7 +68,7 @@ const q = {
 };
 
 // ── Fluxer API ──────────────────────────────────────────────────────────────
-const API = () => (process.env.FLUXER_API || 'https://api.fluxer.app').replace(/\/+$/, '');
+import { restBase as API } from '../config/instance.js';
 async function rest(method, path, body) {
   const token = process.env.FLUXER_BOT_TOKEN;
   if (!token) throw new Error('No bot token');
@@ -153,10 +153,10 @@ export async function setStatus(id, status, note = null) {
       .catch(err => logger.warn(`[SUGGEST] Couldn't update the post for #${s.id}: ${err.message}`));
   }
 
-  let credited = false;
+  let credited = false, roleGiven = false;
   if (status === 'shipped' && !updated.credited) {
     try {
-      addContributor({ userId: updated.user_id, name: updated.username, kind: 'idea', note: shortText(updated.text, 120) });
+      roleGiven = (await creditContributor({ userId: updated.user_id, name: updated.username, kind: 'idea', note: shortText(updated.text, 120) })).role === 'done';
       q.credited.run(updated.id);
       credited = true;
     } catch (err) {
@@ -174,7 +174,7 @@ export async function setStatus(id, status, note = null) {
         `Your suggestion #${updated.id} ${st.dm}. ${status === 'declined' ? 'Thanks for sending it in all the same.' : 'Thanks for the idea!'}`,
         `> ${shortText(updated.text, 300).replace(/\n/g, '\n> ')}`,
         cleanNote ? `\n${cleanNote}` : null,
-        credited ? '\nYou\'re now on Bloo\'s Contributors list, and your rank card shows a 🏅 Contributor badge.' : null,
+        credited ? `\nYou're now on Bloo's Contributors list, and your rank card shows a 🏅 Contributor badge.${roleGiven ? ' You also have the Contributor role in Bloo\'s server.' : ''}` : null,
       ].filter(Boolean);
       await rest('POST', `/channels/${dm.id}/messages`, {
         embeds: [{ color: st.color, title: `${st.icon} Suggestion ${st.label.toLowerCase()}`, description: lines.join('\n') }],

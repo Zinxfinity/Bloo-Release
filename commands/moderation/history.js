@@ -70,17 +70,18 @@ export default {
   name: 'history',
   aliases: ['cases', 'case', 'note', 'addnote', 'modhistory'], // not "h": that's b!help
   description: 'See a member\'s moderation history, look up cases, or add a staff note.',
+  example: '{prefix}history @Sam\n{prefix}case 42\n{prefix}case recent 10\n{prefix}case by @Alex\n{prefix}note @Sam Warned in voice chat about language',
   usage: '{prefix}history <@user|id>\n{prefix}case <id | user @user | by @user | recent [n]>\n{prefix}note @user <text>',
   requiredPermission: Permissions.KICK_MEMBERS,
 
   cooldown: 3,
 
-  async execute({ message, args, prefix, client }) {
+  async execute({ message, args, prefix, client, invokedName }) {
     const guildId  = message.guildId;
     const authorId = message.author.id;
     if (!guildId) return;
 
-    const cmdName = message.content.slice(prefix?.length ?? 2).trim().split(/\s+/)[0].toLowerCase();
+    const cmdName = invokedName ?? message.content.slice(prefix?.length ?? 2).trim().split(/\s+/)[0].toLowerCase();
 
     // Route !note / !addnote
     if (cmdName === 'note' || cmdName === 'addnote') {

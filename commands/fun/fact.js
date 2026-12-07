@@ -46,6 +46,7 @@ export default {
   name: 'fact',
   aliases: ['funfact', 'weirdfact'],
   description: 'Get a random interesting fact.',
+  example: '{prefix}fact',
   usage: '{prefix}fact',
   category: 'fun',
 

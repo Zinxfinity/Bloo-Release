@@ -25,11 +25,38 @@ const stmts = {
 };
 
 // ─── Live permission bits for a member ───────────────────────────────────────
+// The member record is kept 30s and shared by callers arriving together, so
+// a burst of messages from one person costs one lookup. A role given to
+// someone counts within 30s.
+const MEMBER_CACHE_MS = 30_000;
+const memberCache = new Map(); // `${guildId}:${userId}` -> { at, data: Promise }
+
+// Every message carries its author's member record (roles included) from
+// the gateway, so messageCreate.js hands it over here before automod, the
+// word filter and link enforcement check it. Those checks then need no
+// lookup for the person who just spoke.
+export function rememberMember(guildId, userId, member) {
+  const r = member?.roles;
+  if (!guildId || !userId || !(r && (r.roleIds || r.cache?.keys || Array.isArray(r)))) return;
+  memberCache.set(`${guildId}:${userId}`, { at: Date.now(), data: Promise.resolve(member) });
+  if (memberCache.size > 5000) memberCache.delete(memberCache.keys().next().value);
+}
+
+function fetchMemberCached(client, guildId, userId) {
+  const key = `${guildId}:${userId}`;
+  const hit = memberCache.get(key);
+  if (hit && Date.now() - hit.at < MEMBER_CACHE_MS) return hit.data;
+  const data = client.rest.get(`/guilds/${guildId}/members/${userId}`).catch(() => { memberCache.delete(key); return null; });
+  memberCache.set(key, { at: Date.now(), data });
+  if (memberCache.size > 5000) memberCache.delete(memberCache.keys().next().value);
+  return data;
+}
+
 export async function getMemberPermissionBitsLive(client, guildId, userId) {
   if (!guildId || !userId || !client) return 0n;
   try {
     const [memberData, liveRoles] = await Promise.all([
-      client.rest.get(`/guilds/${guildId}/members/${userId}`).catch(() => null),
+      fetchMemberCached(client, guildId, userId),
       fetchLiveRoles(client, guildId),
     ]);
     if (!memberData) return 0n;
@@ -50,10 +77,11 @@ export { isBotOwner };
 // ─── isStaff, "does this person have any elevated Fluxer permission" ───────
 // Used where the bot only needs a staff/non-staff distinction (e.g. channel
 // restriction bypass), not a specific permission bit.
-// Cached for 30s per member: automod, the word filter, link enforcement and
-// the link auditor each call this on every message, which was ~8 REST calls
-// per message in a busy channel. A role change takes effect within 30s.
-const STAFF_CACHE_MS = 30_000;
+// Cached for 2 minutes per member: automod, the word filter, link
+// enforcement and the link auditor each call this on every message, which
+// was ~8 REST calls per message in a busy channel. Staff status changes
+// rarely, so a role change taking up to 2 minutes to count is fine here.
+const STAFF_CACHE_MS = 2 * 60_000;
 const staffCache = new Map(); // `${guildId}:${userId}` -> { value, at }
 
 export async function isStaff(client, guildId, userId) {

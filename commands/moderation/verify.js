@@ -4,6 +4,7 @@
 //
 //  !verify             , post a react-to-get-link message
 //  !verify @user       , staff: manually verify a user
+//  !verify resend @user, staff: send them a new link or code
 //  !verify status      , staff: show captcha config
 // ============================================================
 
@@ -15,7 +16,9 @@ import { Permissions }                           from '../../config/guildPermiss
 import {
   getAntiRaidConfig, createVerifyToken,
   registerVerifyMessage, unregisterVerifyMessage,
+  resendVerification, describeResend,
 } from '../../handlers/antiRaid/index.js';
+import { explainFluxerError } from '../../utils/fluxerErrors.js';
 
 const SITE         = process.env.SITE_URL || 'https://bloo-bot.xyz';
 const VERIFY_EMOJI = '✅';
@@ -29,7 +32,8 @@ export default {
   name: 'verify',
   aliases: ['getverify', 'reverify'],
   description: 'Get or resend a verification link. Staff can manually verify a member.',
-  usage: '{prefix}verify [@user | status]',
+  example: '{prefix}verify\n{prefix}verify status\n{prefix}verify @Sam\n{prefix}verify resend @Sam',
+  usage: '{prefix}verify\n{prefix}verify resend @user\n{prefix}verify @user\n{prefix}verify status',
   category: 'moderation',
 
   requiredPermission: null,
@@ -72,6 +76,24 @@ export default {
       return;
     }
 
+    // ── resend: staff send a member a fresh link or code ─────────────────────
+    if (args[0]?.toLowerCase() === 'resend') {
+      const authorBits = await getMemberPermissionBitsLive(client, guildId, userId);
+      if ((authorBits & Permissions.KICK_MEMBERS) === 0n) {
+        await message.reply({ embeds: [Embed.denied('Kick Members permission required to resend verification.').toJSON()] }).catch(() => {});
+        return;
+      }
+      const resendTo = parseUserId(args[1]);
+      if (!resendTo) {
+        await message.reply({ embeds: [Embed.info(`Usage: \`${PREFIX}verify resend @user\`\nSends them a new verification link or code, by DM or in your verify channel if their DMs are closed.`).toJSON()] }).catch(() => {});
+        return;
+      }
+      const result = await resendVerification(client, guildId, resendTo);
+      const { ok, text } = describeResend(result, resendTo, PREFIX);
+      await message.reply({ embeds: [(ok ? Embed.success(text) : Embed.warning(text)).toJSON()] }).catch(() => {});
+      return;
+    }
+
     // ── manual verify by staff ────────────────────────────────────────────────
     const targetId = parseUserId(args[0]);
     if (targetId) {
@@ -94,7 +116,7 @@ export default {
             .toJSON()],
         });
       } catch (err) {
-        await message.reply({ embeds: [Embed.danger('Failed').setDescription(`Could not assign role: ${err.message}`).toJSON()] }).catch(() => {});
+        await message.reply({ embeds: [Embed.danger('Failed').setDescription(`Could not assign role: ${explainFluxerError(err)}`).toJSON()] }).catch(() => {});
       }
       return;
     }

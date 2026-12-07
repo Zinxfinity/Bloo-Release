@@ -22,6 +22,7 @@ export default {
   name: 'watchlist',
   aliases: ['watch', 'flag'],
   description: 'Keep an eye on members: get an alert when they join or when staff act on them.',
+  example: '{prefix}watchlist add @Sam Suspected alt account\n{prefix}watchlist info @Sam\n{prefix}watchlist list\n{prefix}watchlist channel #watchlist\n{prefix}watchlist remove @Sam',
   usage: '{prefix}watchlist <add|remove|list|info|channel> [@user] [reason]',
   requiredPermission: Permissions.KICK_MEMBERS,
 

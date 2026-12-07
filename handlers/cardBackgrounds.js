@@ -24,9 +24,13 @@ import logger from '../utils/logger.js';
 import { RANK_CARD_THEMES, DEFAULT_RANK_CARD_THEME, VOTE_ONLY_THEMES } from './profileCard.js';
 import { isSupporter } from './votes.js';
 import { isContributor } from './contributors.js';
+import { isServerArchitect } from './setupMilestones.js';
+import { shownTitle } from './badgeTitles.js';
+import { topTeamRole } from './teamRoles.js';
+import { isExempt } from './devExempt.js'; // dev-exempt
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-export const CARD_DIR = join(ROOT, 'data', 'card-backgrounds');
+// data/card-backgrounds, or a hosted copy's own folder (config/instance.js).
+export const CARD_DIR = join(uploadsRoot(), 'card-backgrounds');
 const APPROVED_DIR = join(CARD_DIR, 'approved');
 const PENDING_DIR  = join(CARD_DIR, 'pending');
 mkdirSync(APPROVED_DIR, { recursive: true });
@@ -77,8 +81,11 @@ export class CardError extends Error {}
 // (b!card backgrounds on, or the dashboard's Card Backgrounds page). While
 // off, nothing can be submitted and cards never draw a custom background,
 // even one approved during testing. Themes work either way.
-export function backgroundsEnabled() {
-  return q.setting.get('backgrounds_enabled')?.value === '1';
+// Pass the userId where it's known, so testers given access with b!exempt
+// can use them while they're off for everyone else.
+export function backgroundsEnabled(userId = null) {
+  return q.setting.get('backgrounds_enabled')?.value === '1'
+    || (!!userId && isExempt(userId, 'backgrounds')); // dev-exempt: remove this line (and the `||` above)
 }
 export function setBackgroundsEnabled(on) {
   q.setSetting.run('backgrounds_enabled', on ? '1' : '0');
@@ -105,7 +112,12 @@ export function getCardProfile(userId) {
     theme,
     supporter,
     contributor: isContributor(userId),
-    background: backgroundsEnabled() && row?.has_background && existsSync(approved) ? approved : null,
+    architect: isServerArchitect(userId),
+    // The badge title they chose to show (handlers/badgeTitles.js), or null.
+    title: shownTitle(userId),
+    // Bloo team role for the rank card pill (handlers/teamRoles.js), or null.
+    team: topTeamRole(userId),
+    background: backgroundsEnabled(userId) && row?.has_background && existsSync(approved) ? approved : null,
     pending: !!row?.has_pending,
     pendingAt: row?.pending_at ?? null,
     lastDecision: row?.last_decision ?? null,
@@ -179,7 +191,7 @@ export async function processImage(buffer, shape = LIMITS) {
 // ─── Submit / review ──────────────────────────────────────────────────────────
 // attachment: { url, size, contentType, filename } from the Fluxer message.
 export async function submitBackground(userId, attachment, { name = null, guildId = null } = {}) {
-  if (!backgroundsEnabled()) throw new CardError("Custom backgrounds aren't available yet. You can still pick a theme with `b!card themes`.");
+  if (!backgroundsEnabled(userId)) throw new CardError("Custom backgrounds aren't available yet. You can still pick a theme with `b!card themes`.");
   if (!isId(userId)) throw new CardError('Invalid user ID.');
   if (!attachment?.url) throw new CardError('Attach an image to your message.');
   if (attachment.size && attachment.size > LIMITS.maxBytes) throw new CardError(tooBig());
@@ -253,7 +265,7 @@ export function deleteCardData(userId) {
 
 // ─── Notifications ────────────────────────────────────────────────────────────
 // Plain REST so both the bot and the dashboard process can send them.
-const API = () => (process.env.FLUXER_API || 'https://api.fluxer.app').replace(/\/+$/, '');
+import { restBase as API, uploadsRoot } from '../config/instance.js';
 async function rest(method, path, body) {
   const res = await fetch(`${API()}${path}`, {
     method,

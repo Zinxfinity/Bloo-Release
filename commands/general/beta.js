@@ -15,6 +15,7 @@ export default {
   name: 'beta',
   aliases: ['betatest'],
   description: 'See what beta testers are trying out, or how to become one.',
+  example: '{prefix}beta',
   usage: '{prefix}beta',
   requiredPermission: null,
   cooldown: 5,

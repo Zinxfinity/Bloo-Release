@@ -13,8 +13,8 @@ import { fileURLToPath } from 'url';
 import db from '../db.js';
 import { CardError, fetchImage, processImage, LIMITS } from './cardBackgrounds.js';
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-export const WELCOME_BG_DIR = join(ROOT, 'data', 'welcome-backgrounds');
+// data/welcome-backgrounds, or a hosted copy's own folder (config/instance.js).
+export const WELCOME_BG_DIR = join(uploadsRoot(), 'welcome-backgrounds');
 mkdirSync(WELCOME_BG_DIR, { recursive: true });
 
 // The card is 900x320; stored at 2x so it stays sharp.
@@ -88,7 +88,7 @@ export function listWelcomeUploads() {
 // Fluxer. That ID changes when the owner changes their banner or icon, so a
 // new one is fetched by itself and the old file deleted. One file per server
 // at most; removed when the server stops using it or Bloo leaves.
-const CDN = 'https://fluxerusercontent.com';
+import { mediaBase, uploadsRoot } from '../config/instance.js';
 const serverFile = (guildId, key) => join(WELCOME_BG_DIR, `server-${guildId}-${key}.jpg`);
 const serverFilesOf = guildId => readdirSync(WELCOME_BG_DIR).filter(f => f.startsWith(`server-${guildId}-`));
 
@@ -121,7 +121,7 @@ async function download(kind, guildId, hash, size) {
   for (const ext of ['png', 'jpg']) {
     // animated=false: an animated banner/icon comes back as an animated PNG
     // otherwise, which can't be drawn.
-    try { return await fetchImage(`${CDN}/${kind}/${guildId}/${hash}.${ext}?size=${size}&animated=false`); } catch { /* next */ }
+    try { return await fetchImage(`${mediaBase()}/${kind}/${guildId}/${hash}.${ext}?size=${size}&animated=false`); } catch { /* next */ }
   }
   return null;
 }

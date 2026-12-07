@@ -3,6 +3,7 @@ import logger from '../utils/logger.js';
 import { EmbedBuilder } from '@fluxerjs/core';
 import { COLORS } from '../config/embeds.js';
 import { emojiKey, sameEmoji } from './reactionRoles.js';
+import { avatarUrl as cdnAvatar, messageLink } from '../config/instance.js';
 
 // Fluxer converts unicode emoji in message text to shortcode names (e.g. ⭐ → :star:).
 // This map lets us resolve config values stored as shortcodes back to unicode for comparison.
@@ -290,7 +291,7 @@ async function spoilerUpload(atts) {
 // share the jump link as their url, which clients that group images can use
 // to show them together.
 function buildStarboardEmbeds(guildId, channelId, messageId, originalMsg) {
-  const jumpUrl = `https://fluxer.app/channels/${guildId}/${channelId}/${messageId}`;
+  const jumpUrl = messageLink(guildId, channelId, messageId);
   const embed = new EmbedBuilder()
     .setColor(COLORS.WARNING)
     .setURL(jumpUrl)
@@ -304,7 +305,7 @@ function buildStarboardEmbeds(guildId, channelId, messageId, originalMsg) {
 
   if (originalMsg.author) {
     const avatarUrl = originalMsg.author.avatar
-      ? `https://fluxerusercontent.com/avatars/${originalMsg.author.id}/${originalMsg.author.avatar}.png?size=64`
+      ? cdnAvatar(originalMsg.author.id, originalMsg.author.avatar, 'png', 64)
       : null;
     embed.setAuthor({ name: originalMsg.author.username, iconURL: avatarUrl ?? undefined });
   }

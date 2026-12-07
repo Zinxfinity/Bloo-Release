@@ -40,6 +40,7 @@ import {
   registerExistingTicket, closeTicket, failTicket,
   getTicketByChannel, getOpenTicketByUser, getCreatingTicketByUser,
 } from '../../handlers/ticketSystem/index.js';
+import { explainFluxerError } from '../../utils/fluxerErrors.js';
 
 // Permission bits, must match ticketReaction.js exactly
 const STAFF_ALLOW = String(1024 | 2048 | 65536 | 32768 | 64 | 2097152);
@@ -110,6 +111,7 @@ export default {
   name: 'ticketfix',
   aliases: ['tfix', 'fixticket', 'repairticket'],
   description: 'Fix a ticket that broke, for example if Bloo restarted while it was opening.',
+  example: '{prefix}ticketfix scan\n{prefix}ticketfix ghost @Sam\n{prefix}ticketfix perms #ticket-0042',
   usage: '{prefix}ticketfix <scan | ghost | orphan | perms | resend | clear> [args]',
   category: 'moderation',
 
@@ -542,7 +544,7 @@ export default {
       } catch (err) {
         await message.reply({
           embeds: [Embed.danger('Send Failed')
-            .setDescription(`Could not send to <#${channelId}>:\n\`${err.message}\`\n\nThe bot may not have permission to post there. Try \`${PREFIX}ticketfix perms ${channelId}\` first.`)
+            .setDescription(`Could not send to <#${channelId}>: ${explainFluxerError(err)}\n\nIf it's a permission problem, \`${PREFIX}ticketfix perms ${channelId}\` can fix it.`)
             .toJSON()],
         });
         return;

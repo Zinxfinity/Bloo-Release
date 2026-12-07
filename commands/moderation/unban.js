@@ -4,11 +4,14 @@ import { parseUserMention } from '@fluxerjs/core';
 import { Permissions } from '../../config/guildPermissions.js';
 import { syncUnbanAcrossGroup } from '../../handlers/banSync.js';
 import { clearPendingTempbans } from '../../handlers/warnSystem.js';
+import { isNotBannedError } from '../../utils/notBanned.js';
+import { explainFluxerError } from '../../utils/fluxerErrors.js';
 
 export default {
   name: 'unban',
   aliases: ['ub'],
   description: 'Unban someone using their user ID.',
+  example: '{prefix}unban 1234567890123456789 Appeal accepted',
   usage: '{prefix}unban <userId> [reason]',
   requiredPermission: Permissions.MANAGE_GUILD,
 
@@ -29,13 +32,28 @@ export default {
       return message.reply({ embeds: [Embed.warning(`Usage: \`${prefix}unban <userId> [reason]\``).toJSON()] });
     }
 
+    // The ban DM shows the server's ID (for `appeal`), so it gets pasted here.
+    if (targetId === guildId) {
+      return message.reply({ embeds: [Embed.warning(
+        `That's this server's ID, not a member's. Use the banned person's user ID: \`${prefix}unban <userId> [reason]\`. ` +
+        `It's in the ban's mod log case.`,
+      ).toJSON()] });
+    }
+
     const targetUser = await client.rest.get(`/users/${targetId}`).catch(() => null);
     const targetTag  = targetUser?.username ?? targetId;
 
     try {
       await client.rest.delete(`/guilds/${guildId}/bans/${targetId}`);
     } catch (err) {
-      return message.reply({ embeds: [Embed.danger(`Unban failed: ${err.message}`).toJSON()] });
+      if (isNotBannedError(err)) {
+        clearPendingTempbans(guildId, targetId);
+        return message.reply({ embeds: [Embed.warning(
+          `**${targetTag}** isn't banned in this server, so there's nothing to unban.` +
+          (targetUser ? '' : ' No Fluxer account has that ID either; check you copied the user ID.'),
+        ).toJSON()] });
+      }
+      return message.reply({ embeds: [Embed.danger(`Unban failed: ${explainFluxerError(err)}`).toJSON()] });
     }
     clearPendingTempbans(guildId, targetId);
 

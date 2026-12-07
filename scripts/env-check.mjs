@@ -13,7 +13,9 @@ import { join, dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const target = resolve(ROOT, process.argv[2] ?? '.env');
+// pnpm passes the `--` from `pnpm run env:check -- .env.production` through
+// to the script (npm doesn't), so skip it.
+const target = resolve(ROOT, process.argv.slice(2).find(a => a !== '--') ?? '.env');
 const example = join(ROOT, '.env.example');
 if (!existsSync(target)) { console.error(`No file at ${target}`); process.exit(1); }
 

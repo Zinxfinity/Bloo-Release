@@ -6,9 +6,11 @@ import {
   getRoleId,
   isReactionSuppressed,
   suppressReaction,
+  getKeepReactions,
   checkRoleAccess,
 } from '../../handlers/reactionRoles.js';
 import { getMemberRoleIds } from '../../config/guildPermissions.js';
+import { memberRoleIds as readMemberRoles, changeRole } from '../../handlers/roleQueue.js';
 import * as resilience from '../../handlers/resilience.js';
 import logger from '../../utils/logger.js';
 
@@ -39,7 +41,7 @@ export default {
     // The SDK emits a single payload object: { reaction, user, messageId,
     // channelId, emoji, userId }. `reaction` is the MessageReaction instance
     // (it carries guildId, the top-level payload does not).
-    const { reaction, user, emoji, userId, messageId, channelId } = payload;
+    const { reaction, user, emoji, userId, messageId, channelId, member: eventMember } = payload;
     const guildId = reaction?.guildId;
 
     if (!guildId || !userId) return;
@@ -266,15 +268,29 @@ export default {
     // The reaction itself never sticks around either way.
     const simpleRoleId = getRoleId(guildId, messageId, key);
     if (simpleRoleId) {
-      try {
-        const member  = await client.rest.get(`/guilds/${guildId}/members/${userId}`).catch(() => null);
-        const hasRole = member?.roles?.includes(simpleRoleId) ?? false;
-
-        if (hasRole) {
-          await client.rest.delete(`/guilds/${guildId}/members/${userId}/roles/${simpleRoleId}`);
-        } else {
-          await client.rest.put(`/guilds/${guildId}/members/${userId}/roles/${simpleRoleId}`);
+      // Keep-reactions mode: the reaction is the marker. Reacting grants the
+      // role (no toggle), and the remove handler takes it off on un-react.
+      if (getKeepReactions(guildId)) {
+        try {
+          await changeRole(client, guildId, userId, simpleRoleId, true); // 'locked' = owner already told
+        } catch (err) {
+          logger.warn(`[RR] Reaction-role grant failed for role ${simpleRoleId} in guild ${guildId}:`, err.message);
         }
+        return;
+      }
+      try {
+        // Roles from the event itself, one lookup only if it had none. If
+        // neither works, leave it: guessing "doesn't have it" turned removals
+        // into adds whenever the lookup failed.
+        const roles = await readMemberRoles(client, eventMember, guildId, userId);
+        if (!roles) {
+          logger.warn(`[RR] Couldn't read ${userId}'s roles in ${guildId}, left reaction-role ${simpleRoleId} unchanged.`);
+          return;
+        }
+        // Queued and applied later if Fluxer has role changes paused.
+        // Locked (Fluxer refused for permissions): the owner has been told
+        // once, so leave the reaction and stop here without more calls.
+        if (await changeRole(client, guildId, userId, simpleRoleId, !roles.includes(simpleRoleId)) === 'locked') return;
 
         // Suppress first, the delete below fires its own
         // MessageReactionRemove, and without this the remove-event handler
@@ -340,18 +356,26 @@ export default {
     const entry   = entries.find(e => sameEmoji(e.emoji, key));
     if (!entry) return;
 
-    // Fetch member for role list
-    const member = await client.rest.get(`/guilds/${guildId}/members/${userId}`).catch(() => null);
-    const memberRoleIds = member
-      ? (member.roles ?? [])
-      : [];
+    const keep = getKeepReactions(guildId);
+
+    // Member's roles, from the event when it carried them. Unknown means
+    // leave it alone: an empty guess could grant past max picks or access
+    // rules, or add a role the member was trying to remove.
+    const memberRoleIds = await readMemberRoles(client, eventMember, guildId, userId);
+    if (!memberRoleIds) {
+      logger.warn(`[RR] Couldn't read ${userId}'s roles in ${guildId}, left role menu ${menu.id} unchanged.`);
+      return;
+    }
 
     // Toggle: already have this entry's role → remove it and the reaction,
     // same shape as simple reaction-roles. Skips the access/max-picks checks
     // below, those only gate granting a new role, not giving one up.
     if (memberRoleIds.includes(entry.role_id)) {
+      // Keep-reactions mode: they already have it and the reaction now shows
+      // it. Removing the reaction is how it comes off.
+      if (keep) return;
       try {
-        await client.rest.delete(`/guilds/${guildId}/members/${userId}/roles/${entry.role_id}`);
+        if (await changeRole(client, guildId, userId, entry.role_id, false) === 'locked') return;
         suppressReaction(channelId, messageId, key, userId);
         const emojiEnc = emojiRoute(key);
         await client.rest.delete(
@@ -405,9 +429,7 @@ export default {
         if (other.role_id === entry.role_id) continue;
         if (!memberRoleIds.includes(other.role_id)) continue;
         try {
-          await client.rest.delete(
-            `/guilds/${guildId}/members/${userId}/roles/${other.role_id}`
-          );
+          await changeRole(client, guildId, userId, other.role_id, false);
           // Remove the other reaction too
           suppressReaction(channelId, messageId, other.emoji, userId);
           const otherEnc = emojiRoute(other.emoji);
@@ -424,11 +446,9 @@ export default {
       }
     }
 
-    // Assign role
+    // Assign role. Locked: the owner has been told, nothing more to do.
     try {
-      await client.rest.put(
-        `/guilds/${guildId}/members/${userId}/roles/${entry.role_id}`
-      );
+      if (await changeRole(client, guildId, userId, entry.role_id, true) === 'locked') return;
     } catch (err) {
       logger.warn(`[RR] Role-menu grant failed for role ${entry.role_id} (menu ${menu.id}, user ${userId}, guild ${guildId}):`, err.message);
     }
@@ -442,7 +462,9 @@ export default {
 
     // Remove the triggering reaction now that the role is granted, mirroring
     // simple reaction-roles. Re-reacting (toggle branch above) is how picks
-    // get removed, since the reaction never lingers either way.
+    // get removed, since the reaction never lingers either way. In
+    // keep-reactions mode the reaction stays and un-reacting removes the role.
+    if (keep) return;
     try {
       suppressReaction(channelId, messageId, key, userId);
       const emojiEnc = emojiRoute(key);

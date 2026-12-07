@@ -7,6 +7,15 @@ import { loadEvents } from './handlers/eventHandler.js';
 import { postShutdownAlert } from './handlers/startupAlert.js';
 import { reportError } from './handlers/errorReporter.js';
 import { siteHost } from './config/site.js';
+import { writeFileSync, rmSync } from 'fs';
+import { installFetchGuard, installRestGuard, describeNetworkError } from './utils/fluxerGuard.js';
+import { loadInstance, apiBase, INSTANCE_ORIGIN, isHostedCopy } from './config/instance.js';
+
+// Paces our own fetch() calls to Fluxer and pauses them after a long 429.
+// The library's requests are covered once the client exists, below.
+installFetchGuard('bot');
+
+const RATELIMIT_FILE = '/tmp/bloo-ratelimit.json'; // read by systemd/watchdog-check.mjs
 
 // ─── Validate critical env vars ───────────────────────────────────────────────
 if (!process.env.FLUXER_BOT_TOKEN) {
@@ -14,8 +23,23 @@ if (!process.env.FLUXER_BOT_TOKEN) {
   process.exit(1);
 }
 
+// ─── Which Fluxer instance ────────────────────────────────────────────────────
+// FLUXER_INSTANCE unset means Fluxer's own servers, as always. Set, its
+// discovery document says where everything is (config/instance.js).
+let instanceDoc = null;
+try {
+  instanceDoc = await loadInstance();
+} catch (err) {
+  logger.error(`[INSTANCE] ${err.message}`);
+  process.exit(1);
+}
+if (instanceDoc) logger.info(`[INSTANCE] Using ${INSTANCE_ORIGIN} (API ${apiBase()})`);
+
 // ─── Create client ────────────────────────────────────────────────────────────
 export const client = new Client({
+  // Only for a self-hosted instance. Left out, the library uses Fluxer's own
+  // servers exactly as before.
+  ...(instanceDoc ? { instance: instanceDoc } : {}),
   intents: 0,
   suppressIntentWarning: true,
   // Delays Ready until every guild from the READY payload has actually
@@ -44,7 +68,16 @@ export const client = new Client({
   },
   gatewayDebug:        false,
   gatewayDeferHandlers: true,
+  // Events nothing in Bloo listens to, so Fluxer doesn't send them at all.
+  // Set GATEWAY_IGNORED_EVENTS= (empty) to receive everything again.
+  // VOICE_STATE_UPDATE is received: voice logging (b!modlog enable voice,
+  // events/guild/voiceStateUpdate.js) needs it. Don't add it back here.
+  ignoredEvents: (process.env.GATEWAY_IGNORED_EVENTS
+    ?? 'TYPING_START,PRESENCE_UPDATE,PRESENCE_UPDATE_BULK,VOICE_SERVER_UPDATE,CHANNEL_PINS_UPDATE')
+    .split(',').map(e => e.trim()).filter(Boolean),
 });
+
+installRestGuard(client, 'bot');
 
 // ─── Command registry ─────────────────────────────────────────────────────────
 client.commands = new Map();
@@ -52,11 +85,45 @@ client.commands = new Map();
 // ─── Reconnect loop with exponential backoff ──────────────────────────────────
 const MAX_ATTEMPTS   = parseInt(process.env.WS_MAX_ATTEMPTS  ?? '3', 10);
 const BASE_DELAY_MS  = parseInt(process.env.WS_BASE_DELAY_MS ?? '2000', 10);
-const LOGIN_TIMEOUT  = parseInt(process.env.WS_LOGIN_TIMEOUT ?? '10000', 10);
+// login() only resolves once GET /gateway/bot answers. The REST client gives
+// that call 15s per try, retries it, and sleeps through any 429 retry_after
+// without logging, so a 10s race here failed every attempt whenever Fluxer
+// was slow or rate limiting, and each systemd restart hit the API again.
+// Older .env files set 10000, so anything under 60s is raised to 60s.
+const LOGIN_TIMEOUT  = Math.max(60_000, parseInt(process.env.WS_LOGIN_TIMEOUT ?? '90000', 10) || 90_000);
 const MAX_DELAY_MS   = 30_000;
+
+// Asks /gateway/bot ourselves before login. A 429 here can carry a retry-after
+// of close to an hour, which the library would sleep through silently inside
+// login(); exiting instead let systemd restart us every ~45s and keep hitting
+// the API. So log the wait and sleep in-process until the limit is over.
+async function waitOutGatewayRateLimit() {
+  for (;;) {
+    let res;
+    try {
+      res = await fetch(`${apiBase()}/gateway/bot`, {
+        headers: { Authorization: `Bot ${process.env.FLUXER_BOT_TOKEN}` },
+        signal: AbortSignal.timeout(15_000),
+      });
+    } catch (err) {
+      logger.warn(`[WS] Gateway pre-check failed (${describeNetworkError(err)}), trying login anyway`);
+      return;
+    }
+    if (res.status !== 429) return;
+    const secs = Number(res.headers.get('retry-after')) || 60;
+    const until = new Date(Date.now() + secs * 1000).toISOString();
+    logger.warn(`[WS] Fluxer is rate limiting this token for ${secs}s, waiting until ${until} before logging in`);
+    // Tells the watchdog not to count this wait as a stuck startup.
+    // Not on a hosted copy: the file is the live bot's, for its watchdog.
+    if (!isHostedCopy()) try { writeFileSync(RATELIMIT_FILE, JSON.stringify({ pid: process.pid, until: Date.now() + (secs + 2) * 1000 })); } catch {}
+    await new Promise(r => setTimeout(r, (secs + 2) * 1000));
+    if (!isHostedCopy()) try { rmSync(RATELIMIT_FILE, { force: true }); } catch {}
+  }
+}
 
 async function connect() {
   let attempt = 0;
+  await waitOutGatewayRateLimit();
 
   while (attempt < MAX_ATTEMPTS) {
     attempt++;
@@ -66,7 +133,7 @@ async function connect() {
       await Promise.race([
         client.login(process.env.FLUXER_BOT_TOKEN),
         new Promise((_, reject) =>
-          setTimeout(() => reject(new Error('Login timeout')), LOGIN_TIMEOUT)
+          setTimeout(() => reject(new Error(`Login timeout after ${LOGIN_TIMEOUT / 1000}s waiting for Fluxer's /gateway/bot (API slow, down or rate limiting this token)`)), LOGIN_TIMEOUT)
         ),
       ]);
 

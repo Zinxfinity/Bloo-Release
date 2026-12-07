@@ -22,6 +22,7 @@
 
 import db     from '../db.js';
 import logger from '../utils/logger.js';
+import { isGuildBlocked } from './guildBlacklist.js';
 
 // ─── Schema ───────────────────────────────────────────────────────────────────
 db.exec(`
@@ -211,19 +212,25 @@ function buildEmbed(data) {
 }
 
 // ─── Digest runner ────────────────────────────────────────────────────────────
+// Digests that hit a rate limit or a Fluxer error, retried on the next hourly
+// run instead of being lost until tomorrow. In memory, cleared each new day.
+const _retry = new Set();
+let _retryDay = null;
+
 export async function runDigestJob(client) {
   const hourNow = new Date().getUTCHours();
   const today   = new Date().toISOString().slice(0, 10);
+  if (_retryDay !== today) { _retry.clear(); _retryDay = today; }
 
   const guilds = db.prepare(`
     SELECT * FROM digest_config
     WHERE enabled = 1
       AND channel_id IS NOT NULL
-      AND hour_utc = ?
       AND (last_posted IS NULL OR last_posted < ?)
-  `).all(hourNow, today);
+  `).all(today).filter(c => c.hour_utc === hourNow || _retry.has(c.guild_id));
 
   for (const cfg of guilds) {
+    if (isGuildBlocked(cfg.guild_id)) continue;
     try {
       const data  = buildDigest(cfg.guild_id);
       const embed = buildEmbed(data);
@@ -236,9 +243,22 @@ export async function runDigestJob(client) {
       db.prepare('UPDATE digest_config SET last_posted = ? WHERE guild_id = ?')
         .run(today, cfg.guild_id);
 
+      _retry.delete(cfg.guild_id);
       logger.info(`[DIGEST] Posted daily digest for guild ${cfg.guild_id}`);
     } catch (err) {
-      logger.warn(`[DIGEST] Digest failed for ${cfg.guild_id}: ${err.message}`);
+      const status = err?.status ?? err?.statusCode;
+      if (status === 404) {
+        // The channel or server is gone, so this would fail every day for
+        // good. Turned off here; picking a new channel turns it back on.
+        setConfig(cfg.guild_id, { enabled: 0 });
+        _retry.delete(cfg.guild_id);
+        logger.info(`[DIGEST] Turned off the digest for ${cfg.guild_id}: ${err.message}`);
+      } else if (!status || status === 429 || status >= 500) {
+        _retry.add(cfg.guild_id);
+        logger.warn(`[DIGEST] Digest failed for ${cfg.guild_id}, trying again next hour: ${err.message}`);
+      } else {
+        logger.warn(`[DIGEST] Digest failed for ${cfg.guild_id}: ${err.message}`);
+      }
     }
   }
 }

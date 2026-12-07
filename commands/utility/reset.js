@@ -20,6 +20,7 @@ export default {
   name: 'reset',
   aliases: ['resetsettings'],
   description: 'Put one area of Bloo\'s settings for this server back to the defaults, or all of them.',
+  example: '{prefix}reset\n{prefix}reset automod\n{prefix}reset automod confirm',
   usage: '{prefix}reset [area] [confirm]',
   requiredPermission: Permissions.ADMINISTRATOR,
   cooldown: 5,

@@ -43,6 +43,7 @@ export default {
   name: 'automod',
   aliases: ['am', 'amod'],
   description: 'Automatically deal with spam, caps, mass mentions, emoji spam and invite links.',
+  example: '{prefix}automod on\n{prefix}automod spam 5 10\n{prefix}automod caps 70 10\n{prefix}automod mentions 5\n{prefix}automod emoji 10\n{prefix}automod invites delete\n{prefix}automod action spam mute',
   usage: '{prefix}automod [on|off|spam|caps|mentions|emoji|invites|action] [args]',
   category: 'moderation',
 

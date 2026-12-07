@@ -1,8 +1,10 @@
 import db from '../db.js';
 import logger from '../utils/logger.js';
+import { isGuildBlocked } from './guildBlacklist.js';
 import { EmbedBuilder } from '@fluxerjs/core';
 import { COLORS, danger } from '../config/embeds.js';
 import * as resilience from './resilience.js';
+import { pauseRemainingMs } from '../utils/fluxerGuard.js';
 
 // ─── Schema ───────────────────────────────────────────────────────────────────
 db.exec(`
@@ -61,6 +63,10 @@ for (const col of [
   `ALTER TABLE webhook_feeds ADD COLUMN fail_count INTEGER NOT NULL DEFAULT 0`,
   `ALTER TABLE webhook_feeds ADD COLUMN first_fail_at INTEGER`,
   `ALTER TABLE webhook_feeds ADD COLUMN auto_disabled_at INTEGER`,
+  // Forum feeds: tag IDs put on every post (JSON array), and whether the
+  // item's own categories are matched to forum tags by name.
+  `ALTER TABLE webhook_feeds ADD COLUMN applied_tags TEXT`,
+  `ALTER TABLE webhook_feeds ADD COLUMN match_categories INTEGER NOT NULL DEFAULT 0`,
 ]) { try { db.exec(col); } catch { /* already exists */ } }
 
 // Some deployments' webhook_feeds table predates this file (created by an
@@ -94,6 +100,9 @@ const stmts = {
     WHERE id = ? AND guild_id = ?
   `),
   updateCheck:   db.prepare(`UPDATE webhook_feeds SET last_checked = unixepoch() WHERE id = ?`),
+  // Due again in 5 minutes (or its own interval if that's shorter), so a daily
+  // feed that hit a rate limit doesn't wait until tomorrow to try again.
+  retrySoon:     db.prepare(`UPDATE webhook_feeds SET last_checked = unixepoch() - MAX(interval_m * 60 - 300, 0) WHERE id = ?`),
   // Legacy single-cursor table: kept updated only for the dashboard's
   // existing "last seen" display column (dashboard/routes/webhooks.js),
   // no longer read for dedup logic, see webhook_seen_items below.
@@ -223,6 +232,31 @@ function extractImageFromHtml(html) {
   return null;
 }
 
+// Pictures a feed item names outside its summary text: Media RSS
+// (media:content, media:thumbnail), an image enclosure, or the item's own
+// podcast art. WordPress feeds often carry none of these, so the full post
+// body (content:encoded) is kept separately as a later fallback.
+function attr(tag, name) {
+  return tag.match(new RegExp(`\\b${name}=["']([^"']+)["']`, 'i'))?.[1] ?? null;
+}
+
+function extractMediaImage(block) {
+  for (const tag of block.match(/<media:(?:content|thumbnail)\b[^>]*>/gi) ?? []) {
+    const url = attr(tag, 'url');
+    const type = attr(tag, 'type') ?? '';
+    const medium = attr(tag, 'medium') ?? '';
+    if (url && (/^media:thumbnail/i.test(tag.slice(1)) || /^image\//i.test(type) || medium === 'image' || (!type && !medium && /\.(?:jpe?g|png|gif|webp)(?:\?|$)/i.test(url)))) {
+      return decodeHtmlEntities(url);
+    }
+  }
+  for (const tag of block.match(/<enclosure\b[^>]*>/gi) ?? []) {
+    const url = attr(tag, 'url');
+    if (url && /^image\//i.test(attr(tag, 'type') ?? '')) return decodeHtmlEntities(url);
+  }
+  const art = block.match(/<itunes:image\b[^>]*>/i)?.[0];
+  return art ? decodeHtmlEntities(attr(art, 'href') ?? '') || null : null;
+}
+
 // Scrapes the linked article's og:image as a fallback when the feed item
 // itself carries no image. Best-effort, any failure just means no image.
 async function fetchOgImage(url) {
@@ -247,6 +281,9 @@ async function fetchOgImage(url) {
 function parseRSS(xml) {
   const items = [];
   const itemBlocks = xml.match(/<item[^>]*>([\s\S]*?)<\/item>/gi) ?? [];
+  // The show's own art, for podcast episodes that have none of their own.
+  const head = xml.split(/<item[\s>]/i)[0];
+  const showArt = (() => { const t = head.match(/<itunes:image\b[^>]*>/i)?.[0]; return t ? decodeHtmlEntities(attr(t, 'href') ?? '') || null : null; })();
 
   for (const block of itemBlocks) {
     const title = stripHtml(block.match(/<title[^>]*><!\[CDATA\[([\s\S]*?)\]\]><\/title>/i)?.[1]
@@ -257,10 +294,16 @@ function parseRSS(xml) {
     const rawDesc = block.match(/<description[^>]*><!\[CDATA\[([\s\S]*?)\]\]><\/description>/i)?.[1]
       ?? block.match(/<description[^>]*>([\s\S]*?)<\/description>/i)?.[1] ?? '';
     const desc = stripHtml(rawDesc);
-    const embedImage = extractImageFromHtml(rawDesc);
+    const embedImage = extractImageFromHtml(rawDesc) ?? extractMediaImage(block);
+    // Used only when the article's own og:image can't be read: the first
+    // picture in the full post body, else the show art for a podcast episode.
+    const body = block.match(/<content:encoded[^>]*>([\s\S]*?)<\/content:encoded>/i)?.[1] ?? '';
+    const isAudio = /<enclosure\b[^>]*type=["']audio\//i.test(block);
+    const fallbackImage = extractImageFromHtml(body.replace(/^<!\[CDATA\[|\]\]>$/g, '')) ?? (isAudio ? showArt : null);
     const pubDate = block.match(/<pubDate[^>]*>([\s\S]*?)<\/pubDate>/i)?.[1]?.trim() ?? '';
+    const categories = [...block.matchAll(/<category[^>]*>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/category>/gi)].map(m => stripHtml(m[1]).trim()).filter(Boolean);
 
-    if (guid || link) items.push({ id: guid || link, title, link, description: desc, embedImage, pubDate });
+    if (guid || link) items.push({ id: guid || link, title, link, description: desc, embedImage, fallbackImage, pubDate, categories });
   }
   return items;
 }
@@ -277,9 +320,10 @@ function parseAtom(xml) {
     const rawSummary = block.match(/<summary[^>]*>([\s\S]*?)<\/summary>/i)?.[1]
       ?? block.match(/<content[^>]*>([\s\S]*?)<\/content>/i)?.[1] ?? '';
     const summary = stripHtml(rawSummary);
-    const embedImage = extractImageFromHtml(rawSummary);
+    const embedImage = extractImageFromHtml(rawSummary) ?? extractMediaImage(block);
+    const categories = [...block.matchAll(/<category[^>]*\bterm="([^"]+)"/gi)].map(m => decodeHtmlEntities(m[1]).trim()).filter(Boolean);
 
-    if (id || link) items.push({ id: id || link, title, link, description: summary, embedImage });
+    if (id || link) items.push({ id: id || link, title, link, description: summary, embedImage, categories });
   }
   return items;
 }
@@ -296,6 +340,7 @@ function parseJSON(json) {
         link:        decodeHtmlEntities(item.url ?? item.link ?? item.external_url ?? ''),
         description: item.content_text ? decodeHtmlEntities(item.content_text) : (stripHtml(rawHtml) || item.summary || ''),
         embedImage:  item.image ?? extractImageFromHtml(rawHtml),
+        categories:  Array.isArray(item.tags) ? item.tags.map(t => String(t).trim()).filter(Boolean) : [],
       };
     });
   } catch {
@@ -390,10 +435,145 @@ export async function fetchFeed(url) {
 // posting confirmed in production to be the reliable path, client.channels.
 // fetch() + channel.send() fails with "channel.send is not a function" for
 // at least one channel type on v2.0.1's SDK.
+// ─── Where a feed posts ───────────────────────────────────────────────────────
+// Fluxer channel types: 0 text and 5 announcement take messages; 15 forum and
+// 16 media take posts instead (a new thread with a title and a first
+// message). Requested by gatomutualista#3860: a forum's gallery view makes a
+// feed easier to browse and discuss. Anything else (voice, category, link)
+// can't take a feed at all.
+export const MESSAGE_CHANNEL_TYPES = new Set([0, 5]);
+export const POST_CHANNEL_TYPES = new Set([15, 16]);
+export const FEED_CHANNEL_TYPES = new Set([...MESSAGE_CHANNEL_TYPES, ...POST_CHANNEL_TYPES]);
+
+// The channel's type and, for forums, its tags. Cached 10 minutes.
+const channelInfoCache = new Map(); // channelId -> { type, tags, at }
+async function channelInfo(client, channelId, fresh = false) {
+  const hit = channelInfoCache.get(channelId);
+  if (!fresh && hit && Date.now() - hit.at < 10 * 60_000) return hit;
+  const ch = await client.rest.get(`/channels/${channelId}`).catch(() => null);
+  if (!ch) return hit ?? { type: null, tags: [] }; // couldn't ask: post as a message as before
+  const info = {
+    type: ch.type ?? null,
+    tags: Array.isArray(ch.available_tags) ? ch.available_tags.map(t => ({ id: String(t.id), name: String(t.name ?? '') })) : [],
+    at: Date.now(),
+  };
+  channelInfoCache.set(channelId, info);
+  if (channelInfoCache.size > 2000) channelInfoCache.delete(channelInfoCache.keys().next().value);
+  return info;
+}
+
+// A feed's forum channel and its tags, fresh, for b!webhook tags and the dashboard.
+export async function forumTagsForFeed(client, feed) {
+  const info = await channelInfo(client, feed.channel_id, true);
+  return { isForum: POST_CHANNEL_TYPES.has(info.type), tags: info.tags };
+}
+
+export const feedTagIds = feed => { try { const v = JSON.parse(feed.applied_tags ?? '[]'); return Array.isArray(v) ? v.map(String) : []; } catch { return []; } };
+export const MAX_POST_TAGS = 5;
+
+// Fixed tags that still exist, plus (when on) tags whose name matches one of
+// the item's categories, at most 5. Tags deleted from the forum are dropped
+// from the feed's settings so they don't linger.
+function chooseTags(feed, item, available) {
+  const byId = new Map(available.map(t => [t.id, t]));
+  const fixed = feedTagIds(feed);
+  const kept = fixed.filter(id => byId.has(id));
+  if (kept.length !== fixed.length) {
+    try { db.prepare('UPDATE webhook_feeds SET applied_tags = ? WHERE id = ?').run(kept.length ? JSON.stringify(kept) : null, feed.id); } catch { /* best effort */ }
+  }
+  const out = new Set(kept);
+  if (feed.match_categories && item?.categories?.length) {
+    const byName = new Map(available.map(t => [t.name.toLowerCase(), t.id]));
+    for (const c of item.categories) {
+      const id = byName.get(c.toLowerCase());
+      if (id) out.add(id);
+    }
+  }
+  return [...out].slice(0, MAX_POST_TAGS);
+}
+
+// A forum post's thumbnail in the gallery comes from an attached image, not
+// from an image inside an embed (gatomutualista#3860 saw every post come out
+// as a blank card). So in forums the item's image is downloaded and attached.
+// Up to 8 MB, images only; anything else and the post just has no thumbnail.
+const THUMB_MAX_BYTES = 8 * 1024 * 1024;
+const THUMB_TYPES = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
+// A feed decides these URLs, so Bloo won't fetch its own machine or a private
+// network address with them (the dashboard listens on 127.0.0.1).
+function publicHttpUrl(u) {
+  let url;
+  try { url = new URL(String(u)); } catch { return false; }
+  if (!/^https?:$/.test(url.protocol)) return false;
+  const h = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal')) return false;
+  if (/^(127\.|10\.|0\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(h)) return false;
+  if (h === '::1' || h === '::' || /^f[cd][0-9a-f]{2}:/.test(h) || /^fe80:/.test(h) || /^::ffff:/.test(h)) return false;
+  return true;
+}
+async function fetchThumbnail(url) {
+  if (!publicHttpUrl(url)) return null;
+  try {
+    const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; Bloo-Bot/2.0)' }, signal: AbortSignal.timeout(8_000), redirect: 'follow' });
+    if (!res.ok || !publicHttpUrl(res.url || url)) return null;
+    const ext = THUMB_TYPES[String(res.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase()];
+    if (!ext || Number(res.headers.get('content-length') ?? 0) > THUMB_MAX_BYTES) return null;
+    const data = Buffer.from(await res.arrayBuffer());
+    return data.length && data.length <= THUMB_MAX_BYTES ? { name: `thumbnail.${ext}`, data } : null;
+  } catch { return null; }
+}
+
+// Sends one feed item: a message, or in a forum or media channel a new post
+// titled after the item (Fluxer allows 1 to 100 characters) with its tags.
+// imageUrl: the item's picture, attached in forums so it becomes the thumbnail.
+async function deliver(client, channelId, feed, item, postTitle, message, imageUrl = null) {
+  const info = await channelInfo(client, channelId);
+  if (POST_CHANNEL_TYPES.has(info.type)) {
+    const name = String(postTitle || 'New post').replace(/\s+/g, ' ').trim().slice(0, 100) || 'New post';
+    const applied_tags = chooseTags(feed, item, info.tags);
+    const thumb = await fetchThumbnail(imageUrl);
+    let msg = message;
+    if (thumb) {
+      // The picture is the attachment now, so the embed doesn't repeat it.
+      const embeds = (message.embeds ?? []).map(e => { const { image, ...rest } = e; return rest; });
+      msg = { ...message, ...(embeds.length ? { embeds } : {}), attachments: [{ id: 0, filename: thumb.name }] };
+    }
+    const body = { name, type: 11, message: msg, ...(applied_tags.length ? { applied_tags } : {}) };
+    try {
+      await client.rest.post(`/channels/${channelId}/threads`, thumb ? { body, files: [thumb] } : { body });
+    } catch (err) {
+      // If Fluxer won't take the attachment, post without it rather than lose the item.
+      if (!thumb || /tag/i.test(err?.message ?? '') || err?.status === 404 || err?.statusCode === 404) throw err;
+      await client.rest.post(`/channels/${channelId}/threads`, { body: { ...body, message } });
+    }
+    return;
+  }
+  await client.rest.post(`/channels/${channelId}/messages`, { body: message });
+}
+
+// Whether a channel takes posts (forum or media), from the cached channel info.
+async function forumChannel(client, channelId) {
+  return POST_CHANNEL_TYPES.has((await channelInfo(client, channelId)).type);
+}
+
+// Feed settings for forum tags (b!webhook tags and the dashboard).
+export function setFeedTags(guildId, feedId, tagIds) {
+  const ids = [...new Set((tagIds ?? []).map(String))].slice(0, MAX_POST_TAGS);
+  return db.prepare('UPDATE webhook_feeds SET applied_tags = ? WHERE id = ? AND guild_id = ?')
+    .run(ids.length ? JSON.stringify(ids) : null, feedId, guildId).changes > 0;
+}
+export function setFeedCategoryMatch(guildId, feedId, on) {
+  return db.prepare('UPDATE webhook_feeds SET match_categories = ? WHERE id = ? AND guild_id = ?')
+    .run(on ? 1 : 0, feedId, guildId).changes > 0;
+}
+
 async function postItem(client, channelId, feed, item) {
   const title = resolveTitle(item, feed.name);
   const desc  = item.description?.slice(0, 300) ?? '';
-  const ping  = feed.ping_role_id ? `<@&${feed.ping_role_id}>` : null;
+  // The ping role is saved settings text: only a real role ID, never the
+  // server's own ID (that's @everyone), and the post may ping that role only.
+  const pingId = /^\d{15,22}$/.test(String(feed.ping_role_id ?? '')) && String(feed.ping_role_id) !== String(feed.guild_id) ? String(feed.ping_role_id) : null;
+  const ping  = pingId ? `<@&${pingId}>` : null;
+  const allowed_mentions = pingId ? { roles: [pingId] } : { parse: [] };
 
   const isVideoLink = item.link ? VIDEO_URL_RE.test(item.link) : false;
 
@@ -401,8 +581,12 @@ async function postItem(client, channelId, feed, item) {
     // Prefer an image already embedded in the feed item (RSSHub/Atom/JSON
     // Feed all carry these for image and video posts); only reach out to the
     // linked article for its og:image if the feed itself had nothing.
+    // fallbackImage comes from the feed too (the post body's first picture),
+    // so a site that blocks the og:image fetch from the server still gets an
+    // embed instead of a bare link.
     const image = item.embedImage
-      ?? (item.link?.startsWith('http') ? await fetchOgImage(item.link) : null);
+      ?? (item.link?.startsWith('http') ? await fetchOgImage(item.link) : null)
+      ?? item.fallbackImage ?? null;
 
     if (image) {
       const embed = new EmbedBuilder()
@@ -415,7 +599,7 @@ async function postItem(client, channelId, feed, item) {
       if (desc)      embed.setDescription(desc);
       embed.setFooter({ text: feed.name });
 
-      await client.rest.post(`/channels/${channelId}/messages`, { body: { content: ping ?? undefined, embeds: [embed.toJSON()] } });
+      await deliver(client, channelId, feed, item, title, { content: ping ?? undefined, embeds: [embed.toJSON()], allowed_mentions }, image);
       return;
     }
   }
@@ -428,7 +612,7 @@ async function postItem(client, channelId, feed, item) {
     const parts = [];
     if (ping) parts.push(ping);
     parts.push(item.link);
-    await client.rest.post(`/channels/${channelId}/messages`, { body: { content: parts.join('\n') } });
+    await deliver(client, channelId, feed, item, title, { content: parts.join('\n'), allowed_mentions }, item.embedImage ?? (await forumChannel(client, channelId) && item.link?.startsWith('http') ? (await fetchOgImage(item.link) ?? item.fallbackImage ?? null) : null));
     return;
   }
 
@@ -439,7 +623,7 @@ async function postItem(client, channelId, feed, item) {
     .setTimestamp();
   if (desc) embed.setDescription(desc);
   embed.setFooter({ text: feed.name });
-  await client.rest.post(`/channels/${channelId}/messages`, { body: { content: ping ?? undefined, embeds: [embed.toJSON()] } });
+  await deliver(client, channelId, feed, item, title, { content: ping ?? undefined, embeds: [embed.toJSON()], allowed_mentions });
 }
 
 // ─── Failure tracking, auto-disables (not deletes) after a sustained outage ──
@@ -458,6 +642,24 @@ const FAIL_DURATION_S = 6 * 60 * 60; // 6 hours of continuous failure
 
 const isPermissionError = err => err?.status === 403 || err?.statusCode === 403
   || /permission/i.test(err?.message ?? '');
+
+// The channel itself is the problem: deleted (404 / Unknown Channel) or not
+// a text channel ("You can't send messages in a non-text channel"). Feed
+// #255 hit this on 2026-11-09 and failed five posts every check.
+const isChannelError = err => err?.status === 404 || err?.statusCode === 404
+  || /non-text channel|unknown channel/i.test(err?.message ?? '');
+
+// A forum that requires a tag on every post refused one without a usable tag.
+const isTagError = err => /\btags?\b/i.test(err?.message ?? '') && (err?.status ?? err?.statusCode ?? 400) === 400;
+
+// Fluxer limiting us, Fluxer having a bad moment, or the network: nothing to
+// do with the feed. These must not count toward auto-disabling it. A long
+// rate limit on Nov 1 2026 got five healthy feeds paused this way.
+const isTemporaryError = (err) => {
+  const status = err?.status ?? err?.statusCode;
+  if (status) return status === 429 || status >= 500;
+  return /rate limit|paused|fetch failed|abort|timeout|network|ECONN|ETIMEDOUT/i.test(err?.message ?? '');
+};
 
 // Tells the person who added a feed that it was paused, by DM. The usual
 // notice goes in the feed's own channel, which is exactly where Bloo can't
@@ -494,22 +696,35 @@ async function dmFeedOwner(client, feed, text) {
 
 // reason 'permissions': Bloo was refused when posting, so the pause notice
 // goes to the person who added the feed instead of the channel.
+// reason 'channel': the feed's channel is gone or can't take messages (a
+// voice channel or category). Retrying can't fix that, so it pauses at once.
 async function trackFailure(client, feed, reason = null) {
-  stmts.incrFail.run(feed.id);
-  const row = stmts.get.get(feed.id);
-  if (!row?.first_fail_at) return;
-
-  const failingForS = Math.floor(Date.now() / 1000) - row.first_fail_at;
-  if (failingForS < FAIL_DURATION_S) return;
-
-  stmts.disableById.run(feed.id);
-  logger.warn(`[WEBHOOK] Feed #${feed.id} "${feed.name}" auto-disabled after failing continuously for ${Math.round(failingForS / 3600)}h.`);
-
   const P = process.env.PREFIX ?? 'b!';
-  const cause = reason === 'permissions'
-    ? `I wasn't allowed to post in <#${feed.channel_id}>. Open that channel's **Permissions**, add my role, allow **View Channel**, **Send Messages** and **Embed Links**, then run \`${P}webhook enable ${feed.id}\`. Anything I couldn't post will go out then.`
-    : `This usually means the source was temporarily down, not necessarily gone for good. Check the feed URL still works, then run \`${P}webhook enable ${feed.id}\` to resume it.`;
-  const text = `The feed subscription **${feed.name}** (ID: #${feed.id}) has been automatically paused after failing continuously for over ${FAIL_DURATION_S / 3600} hours.\n\n${cause}`;
+  let text;
+  if (reason === 'tags') {
+    stmts.disableById.run(feed.id);
+    logger.warn(`[WEBHOOK] Feed #${feed.id} "${feed.name}" paused: its forum needs a tag on every post.`);
+    text = `The feed subscription **${feed.name}** (ID: #${feed.id}) has been paused because its forum needs a tag on every post, and the feed doesn't have one that still exists.\n\nPick tags with \`${P}webhook tags ${feed.id} <tag>, <tag>\` (\`${P}webhook tags ${feed.id}\` lists them), or on the dashboard's RSS Feeds page, then run \`${P}webhook enable ${feed.id}\`. Anything I couldn't post will go out then.`;
+  } else if (reason === 'channel') {
+    stmts.disableById.run(feed.id);
+    logger.warn(`[WEBHOOK] Feed #${feed.id} "${feed.name}" paused: its channel ${feed.channel_id} is gone or isn't a text channel.`);
+    text = `The feed subscription **${feed.name}** (ID: #${feed.id}) has been paused because its channel can't take messages. It was deleted, or it's a voice channel or category.\n\nPick a text channel with \`${P}webhook edit ${feed.id} channel #channel\` (or on the dashboard's RSS Feeds page), then run \`${P}webhook enable ${feed.id}\`. Anything I couldn't post will go out then.`;
+  } else {
+    stmts.incrFail.run(feed.id);
+    const row = stmts.get.get(feed.id);
+    if (!row?.first_fail_at) return;
+
+    const failingForS = Math.floor(Date.now() / 1000) - row.first_fail_at;
+    if (failingForS < FAIL_DURATION_S) return;
+
+    stmts.disableById.run(feed.id);
+    logger.warn(`[WEBHOOK] Feed #${feed.id} "${feed.name}" auto-disabled after failing continuously for ${Math.round(failingForS / 3600)}h.`);
+
+    const cause = reason === 'permissions'
+      ? `I wasn't allowed to post in <#${feed.channel_id}>. Open that channel's **Permissions**, add my role, allow **View Channel**, **Send Messages** and **Embed Links**, then run \`${P}webhook enable ${feed.id}\`. Anything I couldn't post will go out then.`
+      : `This usually means the source was temporarily down, not necessarily gone for good. Check the feed URL still works, then run \`${P}webhook enable ${feed.id}\` to resume it.`;
+    text = `The feed subscription **${feed.name}** (ID: #${feed.id}) has been automatically paused after failing continuously for over ${FAIL_DURATION_S / 3600} hours.\n\n${cause}`;
+  }
   let told = false;
   // The server's feed alert channel first, pinging its role if it set one.
   const alert = getFeedAlert(feed.guild_id);
@@ -524,7 +739,7 @@ async function trackFailure(client, feed, reason = null) {
       told = true;
     } catch { /* fall back to the feed's channel or the owner's DMs */ }
   }
-  if (!told && reason !== 'permissions') {
+  if (!told && reason !== 'permissions' && reason !== 'channel' && reason !== 'tags') {
     try {
       await client.rest.post(`/channels/${feed.channel_id}/messages`, {
         body: { embeds: [danger(text, 'Feed Subscription Paused').setTimestamp().toJSON()] },
@@ -590,16 +805,28 @@ async function checkFeed(client, feed, force = false) {
   const minAge = feed.interval_m * 60;
   if (!force && now - feed.last_checked < minAge) return { ok: true, skipped: 'not-due', posted: 0 };
 
+  // Can't post anything right now, so leave the feed due and check it once
+  // Bloo can. Sends nothing to Fluxer and fetches nothing from the source.
+  if (pauseRemainingMs('POST /channels/:id/messages') > 0) return { ok: false, reason: 'rate-limited', posted: 0 };
+
   stmts.updateCheck.run(feed.id);
 
-  // Channel must be reachable to count as a working feed; track failure if
-  // not. Raw REST GET, not client.channels.fetch(), same reliability reason
-  // as postItem/trackFailure above.
-  const channelOk = await client.rest.get(`/channels/${feed.channel_id}`).catch(() => null);
-  if (!channelOk) {
-    logger.warn(`[WEBHOOK] Feed #${feed.id} ("${feed.name}") channel ${feed.channel_id} unreachable.`);
-    await trackFailure(client, feed);
-    return { ok: false, reason: 'channel-unreachable', posted: 0 };
+  // Channel must exist to count as a working feed. The gateway keeps channels
+  // current (created, deleted, Bloo leaving), so Fluxer is only asked about
+  // one it doesn't know. Raw REST GET, not client.channels.fetch(), same
+  // reliability reason as postItem/trackFailure above.
+  if (!client.channels?.get?.(feed.channel_id)) {
+    try {
+      await client.rest.get(`/channels/${feed.channel_id}`);
+    } catch (err) {
+      if (isTemporaryError(err)) {
+        stmts.retrySoon.run(feed.id);
+        return { ok: false, reason: 'rate-limited', posted: 0 };
+      }
+      logger.warn(`[WEBHOOK] Feed #${feed.id} ("${feed.name}") channel ${feed.channel_id} unreachable: ${err.message}`);
+      await trackFailure(client, feed);
+      return { ok: false, reason: 'channel-unreachable', posted: 0 };
+    }
   }
 
   let items;
@@ -687,7 +914,9 @@ async function checkFeed(client, feed, force = false) {
   // Post newest last (so channel order matches feed order)
   let posted = 0;
   let lastPostError = null;
-  for (const item of newItems.reverse()) {
+  let retryLater = false;
+  const toPost = newItems.reverse();
+  for (const [i, item] of toPost.entries()) {
     try {
       await postItem(client, feed.channel_id, feed, item);
       posted++;
@@ -698,13 +927,30 @@ async function checkFeed(client, feed, force = false) {
       // the channel. Otherwise everything published while Bloo was locked out
       // (a whole stream's VOD, say) was marked handled and never appeared.
       if (isPermissionError(err)) for (const k of itemKeys(item)) stmts.forgetSeenItem.run(feed.id, k);
+      // Channel gone or not a text channel: every item would fail the same
+      // way. Forget them all so they post once it's fixed, and pause now.
+      if (isChannelError(err) || isTagError(err)) {
+        const why = isChannelError(err) ? 'channel' : 'tags';
+        for (const later of toPost.slice(i)) for (const k of itemKeys(later)) stmts.forgetSeenItem.run(feed.id, k);
+        await trackFailure(client, feed, why);
+        return { ok: false, reason: why === 'channel' ? 'bad-channel' : 'needs-tags', posted };
+      }
+      // Temporary: same for this item and the ones after it, which are marked
+      // seen already and would fail the same way, then stop and retry soon.
+      if (isTemporaryError(err)) {
+        for (const later of toPost.slice(i)) for (const k of itemKeys(later)) stmts.forgetSeenItem.run(feed.id, k);
+        retryLater = true;
+        break;
+      }
     }
   }
 
+  if (retryLater) stmts.retrySoon.run(feed.id);
   if (posted > 0) {
     stmts.resetFail.run(feed.id);
     return { ok: true, posted };
   }
+  if (retryLater) return { ok: false, reason: 'rate-limited', posted: 0 };
   // Had items but couldn't deliver any, count as a delivery failure
   await trackFailure(client, feed, lastPostError && isPermissionError(lastPostError) ? 'permissions' : null);
   return { ok: false, reason: 'delivery-failed', posted: 0 };
@@ -750,6 +996,7 @@ export function startWebhookPoller(client) {
   const tick = async () => {
     const feeds = stmts.list.all();
     for (const feed of feeds) {
+      if (isGuildBlocked(feed.guild_id)) continue;
       await checkFeed(client, feed).catch(err =>
         logger.warn(`[WEBHOOK] checkFeed error for ${feed.id}:`, err.message)
       );

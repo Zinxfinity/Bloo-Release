@@ -7,6 +7,7 @@ import {
   endGiveaway, rerollGiveaway, postGiveawayEmbed,
   GiveawayError, pauseGiveaway, resumeGiveaway, extendGiveaway, editGiveaway,
   setGiveawayBlacklist, setGiveawayBonus, listGiveawayBonuses, listGiveawayEntries, deleteGiveaway,
+  getGiveawayKeepReactions, setGiveawayKeepReactions,
 } from '../../handlers/giveawaySystem.js';
 
 function parseDuration(str) {
@@ -20,7 +21,8 @@ export default {
   name: 'giveaway',
   aliases: ['gw'],
   description: 'Run giveaways: start one, end it early, reroll winners, and change entries, bonus roles and rules.',
-  usage: '{prefix}giveaway <create|end|reroll|list> [args]\n{prefix}giveaway <pause|resume> <id>\n{prefix}giveaway extend <id> <30m|2h|3d>\n{prefix}giveaway edit <id> <prize|description|winners|role|level|days|ping> <value>\n{prefix}giveaway bonus <id> @role <extra entries|off>\n{prefix}giveaway blacklist <id> <add|remove> @user\n{prefix}giveaway entries <id>\n{prefix}giveaway delete <id>',
+  example: '{prefix}giveaway create 2h 1 Custom role colour\n{prefix}giveaway create 3d 2 Steam gift card\n{prefix}giveaway list\n{prefix}giveaway extend 12 2h\n{prefix}giveaway edit 12 level 5\n{prefix}giveaway end 12\n{prefix}giveaway reroll 12\n{prefix}giveaway reactions remove',
+  usage: '{prefix}giveaway <create|end|reroll|list> [args]\n{prefix}giveaway <pause|resume> <id>\n{prefix}giveaway extend <id> <30m|2h|3d>\n{prefix}giveaway edit <id> <prize|description|winners|role|level|days|ping> <value>\n{prefix}giveaway bonus <id> @role <extra entries|off>\n{prefix}giveaway blacklist <id> <add|remove> @user\n{prefix}giveaway entries <id>\n{prefix}giveaway delete <id>\n{prefix}giveaway reactions <keep|remove>',
   requiredPermission: Permissions.KICK_MEMBERS,
 
   cooldown: 5,
@@ -37,8 +39,9 @@ export default {
     if (['pause', 'resume', 'extend', 'edit', 'bonus', 'blacklist', 'entries', 'delete'].includes(sub)) {
       return handleManage(message, sub, args.slice(1), guildId, prefix);
     }
+    if (sub === 'reactions') return handleReactions(message, args[1]?.toLowerCase(), guildId, prefix);
 
-    await message.reply({ embeds: [Embed.warning(`Unknown subcommand. Use \`${prefix}giveaway create|end|reroll|list|pause|resume|extend|edit|bonus|blacklist|entries|delete\``).toJSON()] });
+    await message.reply({ embeds: [Embed.warning(`Unknown subcommand. Use \`${prefix}giveaway create|end|reroll|list|pause|resume|extend|edit|bonus|blacklist|entries|delete|reactions\``).toJSON()] });
   },
 };
 
@@ -60,6 +63,10 @@ async function handleCreate(client, message, args, guildId, executorId, prefix) 
   }
 
   const prize   = args.slice(2).join(' ');
+  // The prize is the embed title, so it follows the same 200 limit as editing it.
+  if (prize.length > 200) {
+    return message.reply({ embeds: [Embed.danger(`The prize can be up to 200 characters (yours is ${prize.length}).`).toJSON()] });
+  }
   const endsAt  = Math.floor(Date.now() / 1000) + durationS;
 
   const id = createGiveaway({
@@ -135,6 +142,23 @@ async function handleList(message, guildId, prefix) {
 // ─── pause / resume / extend / edit / bonus / blacklist / entries / delete ──
 // The dashboard's giveaway controls, by command. All go through
 // handlers/giveawaySystem.js, the same functions the dashboard now uses.
+// b!giveaway reactions [keep|remove]: server-wide, same as the dashboard's
+// Keep Entry Reactions switch.
+async function handleReactions(message, want, guildId, prefix) {
+  const reply = e => message.reply({ embeds: [e.toJSON()] });
+  if (!want) {
+    const keep = getGiveawayKeepReactions(guildId);
+    return reply(Embed.info(keep
+      ? `**Kept.** A member's 🎉 stays on the giveaway after their entry is accepted.\n\nTo remove them instead: \`${prefix}giveaway reactions remove\``
+      : `**Removed.** Bloo takes a member's 🎉 off once their entry is accepted, and the Entries count shows the total.\n\nTo keep them instead: \`${prefix}giveaway reactions keep\``, 'Giveaway entry reactions'));
+  }
+  if (!['keep', 'remove'].includes(want)) return reply(Embed.warning(`Usage: \`${prefix}giveaway reactions <keep|remove>\``));
+  const keep = setGiveawayKeepReactions(guildId, want === 'keep');
+  return reply(Embed.success(keep
+    ? 'Members\' 🎉 reactions now stay on giveaways after their entry is accepted.'
+    : 'Bloo now removes each member\'s 🎉 once their entry is accepted. Their entry still counts, and reacting again does nothing.'));
+}
+
 async function handleManage(message, sub, args, guildId, prefix) {
   const reply = e => message.reply({ embeds: [e.toJSON()] });
   const id = parseInt(args[0], 10);
@@ -166,7 +190,7 @@ async function handleManage(message, sub, args, guildId, prefix) {
         : raw;
       if (['role', 'ping'].includes(field) && !off && !value) return reply(Embed.warning('Mention a role, or use `off`.'));
       editGiveaway(guildId, id, field, value);
-      return reply(Embed.success(`Giveaway #${id}: ${field} ${off ? 'cleared' : 'updated'}. The giveaway message updates on its next refresh.`));
+      return reply(Embed.success(`Giveaway #${id}: ${field} ${off ? 'cleared' : 'updated'}. The giveaway message updates within 15 seconds.`));
     }
     if (sub === 'bonus') {
       const role = roleOf(args[1]);

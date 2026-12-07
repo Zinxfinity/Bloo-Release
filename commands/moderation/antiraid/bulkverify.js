@@ -4,6 +4,8 @@ import { Embed } from '../../../config/embeds.js';
 import { getConfig } from './helpers.js';
 import db from '../../../db.js';
 import { giveHeldAutorole } from '../../../handlers/autoroleGate.js';
+import { restBase as apiBase } from '../../../config/instance.js';
+import { explainFluxerError } from '../../../utils/fluxerErrors.js';
 
 export async function handleBulkVerify({ message, args, client, prefix, guildId }) {
   const PREFIX = prefix ?? process.env.PREFIX ?? 'b!';
@@ -77,7 +79,7 @@ export async function handleBulkVerify({ message, args, client, prefix, guildId 
     let after = '0';
     while (true) {
       const r = await fetch(
-        `https://api.fluxer.app/guilds/${guildId}/members?limit=1000&after=${after}`,
+        `${apiBase()}/guilds/${guildId}/members?limit=1000&after=${after}`,
         { headers: { Authorization: `Bot ${process.env.FLUXER_BOT_TOKEN}` } }
       );
       if (!r.ok) break;
@@ -105,7 +107,7 @@ export async function handleBulkVerify({ message, args, client, prefix, guildId 
       after = batch[batch.length - 1].user?.id ?? batch[batch.length - 1].id;
     }
   } catch (err) {
-    await status.edit({ embeds: [Embed.danger('Error').setDescription(`Could not fetch member list: ${err.message}`).toJSON()] });
+    await status.edit({ embeds: [Embed.danger('Error').setDescription(`Could not fetch member list: ${explainFluxerError(err)}`).toJSON()] });
     return;
   }
 

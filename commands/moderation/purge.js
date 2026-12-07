@@ -1,8 +1,12 @@
 import { EmbedBuilder }        from '@fluxerjs/core';
 import { Embed, COLORS }        from '../../config/embeds.js';
 import { Permissions } from '../../config/guildPermissions.js';
+import { explainFluxerError } from '../../utils/fluxerErrors.js';
 
-const BULK_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
+// Fluxer bulk-deletes messages of any age (Discord's 14-day limit doesn't
+// apply), so every message goes through bulk delete. bulkDeleteChunked still
+// falls back to one at a time if a bulk delete is ever refused.
+const BULK_MAX_AGE_MS = Infinity;
 const FLUXER_EPOCH    = 1420070400000;
 const FETCH_CHUNK     = 100;
 const BULK_DELAY_MS   = 300;
@@ -143,7 +147,8 @@ async function doPurge(message, client, count, filterFn, filterDesc) {
   if (bulk.length)       deleted += await bulkDeleteChunked(client.rest, channelId, bulk);
   if (individual.length) deleted += await individualDelete(client.rest, channelId, individual);
 
-  client.rest.delete(`/channels/${channelId}/messages/${message.id}`).catch(() => {});
+  // The b!purge message itself is kept or deleted by the server's command
+  // message setting, like every other command (handlers/commandHandler.js).
   if (working?.id) client.rest.delete(`/channels/${channelId}/messages/${working.id}`).catch(() => {});
 
   const confirm = await client.rest.post(`/channels/${channelId}/messages`, {
@@ -163,6 +168,7 @@ export default {
   name: 'purge',
   aliases: ['clear', 'prune', 'bulkdelete', 'cleanup'],
   description: 'Delete messages in bulk. Filter by user, type, or keyword.',
+  example: '{prefix}purge 50\n{prefix}purge 20 @Sam\n{prefix}purge user @Sam 100\n{prefix}purge bots 30\n{prefix}purge links 25\n{prefix}purge contains free gift card',
   usage: '{prefix}purge <number | all> [@user]\n{prefix}purge user @user [count]\n{prefix}purge images | links | bots | humans | embeds | pins [count]\n{prefix}purge contains <text>\n{prefix}purge nuke confirm',
   category: 'moderation',
   requiredPermission: Permissions.MANAGE_MESSAGES,
@@ -220,7 +226,7 @@ export default {
         chData = await client.rest.get(`/channels/${message.channelId}`);
       } catch (err) {
         return message.reply({
-          embeds: [Embed.danger(`Could not fetch channel data: ${err.message}`, 'Failed').toJSON()],
+          embeds: [Embed.danger(`Could not fetch channel data: ${explainFluxerError(err)}`, 'Failed').toJSON()],
         }).catch(() => {});
       }
 
@@ -240,7 +246,7 @@ export default {
         newChannel = await client.rest.post(`/guilds/${message.guildId}/channels`, { body: cloneBody });
       } catch (err) {
         return message.reply({
-          embeds: [Embed.danger(`Could not create clone channel: ${err.message}`, 'Failed').toJSON()],
+          embeds: [Embed.danger(`Could not create clone channel: ${explainFluxerError(err)}`, 'Failed').toJSON()],
         }).catch(() => {});
       }
 
@@ -370,7 +376,7 @@ export default {
     if (bulk.length)       deleted += await bulkDeleteChunked(client.rest, message.channelId, bulk);
     if (individual.length) deleted += await individualDelete(client.rest, message.channelId, individual);
 
-    client.rest.delete(`/channels/${message.channelId}/messages/${message.id}`).catch(() => {});
+    // The b!purge message itself follows the server's command message setting.
     if (working?.id) client.rest.delete(`/channels/${message.channelId}/messages/${working.id}`).catch(() => {});
 
     const confirm = await client.rest.post(`/channels/${message.channelId}/messages`, {

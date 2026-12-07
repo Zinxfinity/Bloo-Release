@@ -8,17 +8,20 @@
 import { EmbedBuilder }    from '@fluxerjs/core';
 import { Embed, COLORS }   from '../../config/embeds.js';
 import { renderRankCard }  from '../../handlers/profileCard.js';
+import { renderBlooCard, isBloo } from '../../handlers/blooCard.js';
 import { getCardProfile }  from '../../handlers/cardBackgrounds.js';
 import {
   getXpConfig, getUserXp, getUserRank,
   levelProgress, getLevelName,
 } from '../../handlers/xpSystem.js';
 import { parseUserMention } from '@fluxerjs/core';
+import { avatarUrl as cdnAvatar } from '../../config/instance.js';
 
 export default {
   name: 'profile',
   aliases: ['pfc'], // not "card": that's the b!card command
   description: 'Show your profile card, with your XP, level and rank.',
+  example: '{prefix}profile\n{prefix}profile @Sam',
   usage: '{prefix}profile [@user | userId]',
   category: 'general',
 
@@ -31,6 +34,13 @@ export default {
     if (!guildId) {
       await message.reply({ content: '❌ This command can only be used inside a server.' }).catch(() => {});
       return;
+    }
+
+    // Looking up Bloo itself gets Bloo's own animated card, XP or not.
+    const asked = args[0] ? (parseUserMention(args[0]) ?? args[0].replace(/\D/g, '')) : null;
+    if (asked && isBloo(asked, client)) {
+      const gif = await renderBlooCard().catch(() => null);
+      if (gif) { await message.reply({ files: [{ name: 'bloo.gif', data: gif }] }).catch(() => {}); return; }
     }
 
     const cfg = getXpConfig(guildId);
@@ -55,7 +65,7 @@ export default {
     const user = await client.rest.get(`/users/${targetId}`).catch(() => null);
     const username = user?.username ?? userData.display_name ?? targetId;
     const avatarUrl = user?.avatar
-      ? `https://fluxerusercontent.com/avatars/${targetId}/${user.avatar}.png?size=128`
+      ? cdnAvatar(targetId, user.avatar)
       : null;
 
     const xp = userData.xp ?? 0;
@@ -67,7 +77,7 @@ export default {
     // Same card as b!xp rank, with the member's b!card theme and background.
     const card = getCardProfile(targetId);
     const cardBuffer = await renderRankCard({
-      theme: card.theme, background: card.background, supporter: card.supporter, contributor: card.contributor,
+      theme: card.theme, background: card.background, supporter: card.supporter, contributor: card.contributor, architect: card.architect, title: card.title, team: card.team,
       username, avatarUrl, xp, level, rank, levelName,
       xpForNextLevel: next ?? xp,
       maxed: next == null, // top of a custom ladder

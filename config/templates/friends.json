@@ -1,0 +1,59 @@
+{
+  "bloo_settings": 1,
+  "exported_at": "2026-11-12T00:00:00.000Z",
+  "source": null,
+  "template": {
+    "id": "friends",
+    "name": "Small friends server",
+    "description": "A relaxed server for people who know each other: light automod, a simple welcome, levels announced in chat and a starboard for the best messages."
+  },
+  "areas": {
+    "automod": {
+      "enabled": 1,
+      "spam_threshold": 8,
+      "spam_window_s": 5,
+      "spam_action": "warn",
+      "caps_threshold": 90,
+      "caps_min_length": 20,
+      "caps_action": "warn",
+      "mention_threshold": 8,
+      "mention_action": "warn",
+      "emoji_threshold": 20,
+      "emoji_action": "warn",
+      "invite_action": "warn"
+    },
+    "welcome": {
+      "welcome_enabled": 1,
+      "welcome_channel_id": {
+        "$ref": "channel",
+        "name": "general",
+        "type": 0
+      },
+      "welcome_message": "Hey {user}, welcome to **{server}**!",
+      "welcome_card": 1,
+      "card_title": "Hi, {name}!",
+      "card_subtitle": "Member #{count}"
+    },
+    "xp": {
+      "enabled": 1,
+      "levels_enabled": 1,
+      "levelup_notify": 1,
+      "levelup_message": "{user} reached level **{level}**!",
+      "xp_min": 10,
+      "xp_max": 20,
+      "xp_cooldown_s": 60
+    },
+    "starboard": {
+      "enabled": 1,
+      "channel_id": {
+        "$ref": "channel",
+        "name": "starboard",
+        "type": 0
+      },
+      "threshold": 3,
+      "emoji": "⭐",
+      "self_star": 1,
+      "ignore_bots": 1
+    }
+  }
+}

@@ -11,7 +11,7 @@ import {
   getLevelName, getLevelDefinitions, getStreak, getStreakSettings,
   adjustXp, syncRewardRoles, rewardRolesForXp, MAX_XP,
   XpSettingError, setMultiplier, listMultipliers, startBoost, endBoost, listBoosts,
-  listLevelDefs, setLevelDef, removeLevelDef,
+  listLevelDefs, setLevelDef, removeLevelDef, checkRewardNotice,
 } from '../../handlers/xpSystem.js';
 import { logAction } from '../../handlers/modLog.js';
 import logger from '../../utils/logger.js';
@@ -19,18 +19,35 @@ import { isBotOwner, isRealOwner } from '../../handlers/staffSystem.js';
 
 // Whether someone can hand out a role themselves. The server owner and bot
 // owners always can; everyone else needs a highest role above it.
+// A role in this server from a mention, an ID or its name (case doesn't
+// matter). { role } when exactly one matches, { many: true } for a name more
+// than one role has, {} for none.
+async function findServerRole(client, guildId, text) {
+  const cached = client.guilds?.get?.(guildId)?.roles;
+  let roles = cached?.size ? [...cached.values()] : null;
+  if (!roles) { try { roles = await client.rest.get(`/guilds/${guildId}/roles`); } catch { roles = []; } }
+  const id = String(text).match(/^<@&(\d{15,25})>$|^(\d{15,25})$/);
+  if (id) { const r = roles.find(x => x.id === (id[1] ?? id[2])); return r ? { role: r } : {}; }
+  const named = roles.filter(x => x.name?.toLowerCase() === String(text).toLowerCase());
+  return named.length === 1 ? { role: named[0] } : named.length ? { many: true } : {};
+}
+
 async function canHandOut(client, guildId, userId, roleId) {
   if (isBotOwner(userId) || await isRealOwner(guildId, userId)) return true;
   return memberCanAssignRoleLive(client, guildId, userId, roleId);
 }
 import { renderRankCard } from '../../handlers/profileCard.js';
+import { renderBlooCard, isBloo } from '../../handlers/blooCard.js';
 import { getCardProfile } from '../../handlers/cardBackgrounds.js';
 import { parseUserMention } from '@fluxerjs/core';
+import { avatarUrl as cdnAvatar } from '../../config/instance.js';
 
 export default {
   name: 'xp',
-  aliases: ['level', 'lvl'],
+  // 'rank': the first thing people type for their rank card (b!rank, b!rank @user).
+  aliases: ['level', 'lvl', 'rank'],
   description: 'Members earn XP for chatting, level up and get reward roles. Run {prefix}xp help for every XP command.',
+  example: '{prefix}xp help\n{prefix}xp leaderboard\n{prefix}xp give @Sam 500\n{prefix}xp set @Sam 1200\n{prefix}xp rolereward add 10 @Regulars\n{prefix}xp multiplier #memes 0\n{prefix}xp boost 2 24 Weekend boost\n{prefix}xp level set 5 1000 Adventurer',
   usage: '{prefix}xp help\n{prefix}xp [config|leaderboard|rank|reset|prune|rolereward]\n{prefix}xp <give|take|set> @user <amount>\n{prefix}xp syncroles\n{prefix}xp multiplier [<#channel|@role> <0-10|reset>]\n{prefix}xp boost [<multiplier> <hours> [label] | end <id>]\n{prefix}xp level [set <level> <xp> <name> | remove <level>]',
   requiredPermission: null,
   internalAccess: true, // subcommands gate themselves via resolveAccess
@@ -65,12 +82,26 @@ async function handleRank(client, message, args, guildId, executorId, prefix) {
     ? (parseUserMention(args[0]) ?? args[0].replace(/\D/g, ''))
     : executorId;
 
-  const userData = getUserXp(guildId, targetId);
-  if (!userData) {
-    return message.reply({ embeds: [Embed.info('No XP data found for that user.').toJSON()] });
+  // Looking up Bloo itself gets Bloo's own animated card.
+  if (isBloo(targetId, client)) {
+    const gif = await renderBlooCard().catch(() => null);
+    if (gif) return message.reply({ files: [{ name: 'bloo.gif', data: gif }] }).catch(() => {});
   }
 
-  const rank      = getUserRank(guildId, targetId) ?? 0;
+  let userData = getUserXp(guildId, targetId);
+  // No XP here yet: someone else gets a short note, but your own b!rank still
+  // shows your card (theme, badges, title) at 0 XP with no rank.
+  let note = null;
+  if (!userData) {
+    const off = !getXpConfig(guildId)?.enabled;
+    if (targetId !== executorId) {
+      return message.reply({ embeds: [Embed.info(`That member has no XP in this server yet${off ? ', and XP is turned off here' : ''}.`).toJSON()] });
+    }
+    userData = { xp: 0, display_name: null };
+    note = off ? 'XP is turned off in this server, so this is your card with no XP or rank here.' : "You haven't earned XP in this server yet. Chat for a bit and your rank shows up.";
+  }
+
+  const rank      = note ? 0 : (getUserRank(guildId, targetId) ?? 0);
   const xp        = userData.xp;
   const { level, next, nextLevel, progress } = levelProgress(guildId, xp);
   const levelName = getLevelName(guildId, level);
@@ -78,12 +109,12 @@ async function handleRank(client, message, args, guildId, executorId, prefix) {
   const targetUser = await client.rest.get(`/users/${targetId}`).catch(() => null);
   const username   = targetUser?.username ?? userData.display_name ?? targetId;
   const avatarUrl  = targetUser?.avatar
-    ? `https://fluxerusercontent.com/avatars/${targetId}/${targetUser.avatar}.png?size=128`
+    ? cdnAvatar(targetId, targetUser.avatar)
     : null;
 
   const card = getCardProfile(targetId); // theme and approved background, from b!card
   const cardBuffer = await renderRankCard({
-    theme: card.theme, background: card.background, supporter: card.supporter, contributor: card.contributor,
+    theme: card.theme, background: card.background, supporter: card.supporter, contributor: card.contributor, architect: card.architect, title: card.title, team: card.team,
     username, avatarUrl, xp, level, rank, levelName,
     xpForNextLevel: next ?? xp,
     maxed: next == null, // top of a custom ladder
@@ -100,7 +131,7 @@ async function handleRank(client, message, args, guildId, executorId, prefix) {
       .setTitle(`${username}: ${levelLabel}`)
       .addFields(
         { name: 'XP',    value: `${xp.toLocaleString()} / ${next == null ? 'Max' : next.toLocaleString()}`, inline: true },
-        { name: 'Rank',  value: `#${rank}`, inline: true },
+        { name: 'Rank',  value: rank ? `#${rank}` : '—', inline: true },
       );
     const streak = getStreak(guildId, targetId);
     if (streak > 1) embed.addFields({ name: 'Streak', value: `${streak}`, inline: true });
@@ -112,7 +143,11 @@ async function handleRank(client, message, args, guildId, executorId, prefix) {
     // permission, size limit, a network blip), fall back to text instead of
     // throwing, which would otherwise quarantine this command after one bad
     // upload unrelated to the command's own logic.
-    await message.reply({ files: [{ name: 'rank.png', data: cardBuffer }] }).catch(() => sendTextFallback());
+    // With a note, card and note share one embed (attachment:// is the uploaded card).
+    const reply = note
+      ? { embeds: [{ color: COLORS.SUCCESS, description: note, image: { url: 'attachment://rank.png' } }], files: [{ name: 'rank.png', data: cardBuffer }] }
+      : { files: [{ name: 'rank.png', data: cardBuffer }] };
+    await message.reply(reply).catch(() => sendTextFallback());
   } else {
     await sendTextFallback();
   }
@@ -356,16 +391,27 @@ async function handleRoleReward(client, message, args, guildId, executorId, pref
 
   if (sub === 'add') {
     const level  = parseInt(args[1], 10);
-    const roleId = args[2]?.replace(/\D/g, '');
-    if (!level || !roleId) {
+    const wanted = args.slice(2).join(' ').trim();
+    if (!level || !wanted) {
       return message.reply({ embeds: [Embed.warning(`Usage: \`${prefix}xp rolereward add <level> @role\`, one role at a time. For example \`${prefix}xp rolereward add 5 @Regular\` gives Regular to everyone who reaches level 5.`).toJSON()] });
     }
+    // A mention, an ID or a role's name, and it has to be a role in this
+    // server: a name or a stray number saved here was skipped at every
+    // level-up (2026-11-16).
+    const found = await findServerRole(client, guildId, wanted);
+    if (!found.role) {
+      return message.reply({ embeds: [Embed.warning(found.many
+        ? `More than one role is called **${wanted}**. Mention the one you mean, like \`${prefix}xp rolereward add ${level} @role\`.`
+        : `There's no role **${wanted}** in this server. Mention it, like \`${prefix}xp rolereward add ${level} @role\`.`).toJSON()] });
+    }
+    const roleId = found.role.id;
     // Level-ups hand this role out automatically, so whoever sets it up has
     // to be able to give it themselves.
     if (!await canHandOut(client, guildId, executorId, roleId)) {
       return message.reply({ embeds: [Embed.denied('That role is at or above your highest role, so you can\'t make it a reward.').toJSON()] });
     }
     setRoleReward(guildId, level, roleId);
+    checkRewardNotice(client, guildId).catch(() => {});
     return message.reply({ embeds: [Embed.success(`Added <@&${roleId}> as a reward for Level **${level}**.`).toJSON()] });
   }
 
@@ -374,12 +420,23 @@ async function handleRoleReward(client, message, args, guildId, executorId, pref
     // A level can hold more than one role (same table the dashboard's
     // "+ Role" button writes to), so this needs to know which one to
     // remove rather than clearing everything bound to the level.
-    const roleId = args[2]?.replace(/\D/g, '');
-    if (!level || !roleId) {
+    const wanted = args.slice(2).join(' ').trim();
+    if (!level || !wanted) {
       return message.reply({ embeds: [Embed.warning(`Usage: \`${prefix}xp rolereward remove <level> @role\``).toJSON()] });
     }
+    // A broken reward ("Trusted Member", "1") is removed by typing it as shown.
+    const atLevel = getRoleRewards(guildId).filter(r => r.level === level);
+    const digits = wanted.replace(/\D/g, '');
+    const stored = (digits && atLevel.find(r => String(r.role_id) === digits))
+      || atLevel.find(r => String(r.role_id).toLowerCase() === wanted.toLowerCase());
+    let roleId = stored?.role_id;
+    if (!roleId) roleId = (await findServerRole(client, guildId, wanted)).role?.id;
+    if (!roleId || !atLevel.some(r => r.role_id === roleId)) {
+      return message.reply({ embeds: [Embed.warning(`Level **${level}** has no reward **${wanted}**. \`${prefix}xp rolereward\` lists them.`).toJSON()] });
+    }
     removeRoleReward(guildId, level, roleId);
-    return message.reply({ embeds: [Embed.success(`Removed <@&${roleId}> as a reward for Level **${level}**.`).toJSON()] });
+    checkRewardNotice(client, guildId).catch(() => {});
+    return message.reply({ embeds: [Embed.success(`Removed ${/^\d{15,25}$/.test(roleId) ? `<@&${roleId}>` : `"${roleId}"`} as a reward for Level **${level}**.`).toJSON()] });
   }
 
   // List
@@ -387,7 +444,9 @@ async function handleRoleReward(client, message, args, guildId, executorId, pref
   if (!rewards.length) {
     return message.reply({ embeds: [Embed.info(`No reward roles yet. Add one with \`${prefix}xp rolereward add <level> @role\`, for example \`${prefix}xp rolereward add 5 @Regular\`.`, 'Reward roles').toJSON()] });
   }
-  const lines = rewards.map(r => `Level **${r.level}** → <@&${r.role_id}>`);
+  const lines = rewards.map(r => (/^\d{15,25}$/.test(String(r.role_id))
+    ? `Level **${r.level}** → <@&${r.role_id}>`
+    : `Level **${r.level}** → ⚠️ "${r.role_id}" isn't a role, so nobody gets it. Remove it with \`${prefix}xp rolereward remove ${r.level} ${r.role_id}\``));
   // Rewards set up while the switch is off are a common mix-up: say so.
   const off = !(getXpConfig(guildId).role_rewards ?? 1);
   await message.reply({ embeds: [Embed.info(lines.join('\n') + '\n\n' + (off

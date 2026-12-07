@@ -7,6 +7,7 @@
 // shows live percentages rather than revealing results only at the end.
 
 import db from '../db.js';
+import { isGuildBlocked } from './guildBlacklist.js';
 import logger from '../utils/logger.js';
 import * as resilience from './resilience.js';
 import { EmbedBuilder } from '@fluxerjs/core';
@@ -106,6 +107,8 @@ export function parseAdvPoll(rawContent) {
 
   const question = lines[1]?.trim();
   if (!question) return { ok: false, error: 'Line 2 must be the question to ask.' };
+  // It becomes the embed title, which Fluxer caps at 256 characters.
+  if (question.length > 250) return { ok: false, error: `The question can be up to 250 characters (yours is ${question.length}). Put the extra detail on line 3, the description.` };
 
   const description = lines[2]?.trim() || null;
 
@@ -197,17 +200,39 @@ export function buildPollEmbed(poll, options) {
 
   return new EmbedBuilder()
     .setColor(poll.closed_at ? COLORS.MUTED : COLORS.INFO)
-    .setTitle(`📬 ${poll.question}`)
+    .setTitle(`📬 ${poll.question}`.slice(0, 256)) // polls made before the length check
     .setDescription(lines.join('\n').slice(0, 4096))
     .setFooter({ text: poll.closed_at ? `Poll #${poll.id}` : `Poll #${poll.id} · Host or a mod can react ${CLOSE_EMOJI} to close early` })
     .toJSON();
 }
 
+// Last embed sent per poll. The 15s tick used to edit every open poll's
+// message whether anything changed or not (4 edits a minute per poll); the
+// expiry line is a <t:…:R> timestamp the app counts down itself, so an
+// unchanged embed means nothing to show. Kept in memory: after a restart
+// each open poll is edited once, then only on change.
+const _lastSent = new Map(); // pollId -> embed JSON
+// Every vote refreshes the poll, so a burst of votes meant a burst of edits.
+// At most one edit per poll in this time; the 15s tick shows anything held
+// back. Closing a poll always goes straight out.
+const EDIT_GAP_MS = 5_000;
+const _lastEditAt = new Map(); // pollId -> when it was last edited
+
 async function renderAndUpdateEmbed(client, poll) {
+  if (!poll.closed_at && Date.now() - (_lastEditAt.get(poll.id) ?? 0) < EDIT_GAP_MS) return;
   const options = stmts.getOptions.all(poll.id);
   const embed = buildPollEmbed(poll, options);
+  const json = JSON.stringify(embed?.toJSON?.() ?? embed);
+  if (_lastSent.get(poll.id) === json) return;
   try {
     await client.rest.patch(`/channels/${poll.channel_id}/messages/${poll.message_id}`, { body: { embeds: [embed] } });
+    _lastSent.set(poll.id, json);
+    _lastEditAt.set(poll.id, Date.now());
+    if (_lastSent.size > 500) {
+      const oldest = _lastSent.keys().next().value;
+      _lastSent.delete(oldest);
+      _lastEditAt.delete(oldest);
+    }
   } catch (err) {
     logger.warn(`[ADVPOLL] Failed to update embed for poll #${poll.id}:`, err.message);
   }
@@ -238,6 +263,7 @@ export function startAdvPollPoller(client) {
   const tick = async () => {
     const expired = stmts.listExpiredOpen.all();
     for (const poll of expired) {
+      if (isGuildBlocked(poll.guild_id)) continue;
       stmts.close.run(null, poll.id);
       const fresh = stmts.getById.get(poll.id);
       await renderAndUpdateEmbed(client, fresh);
@@ -245,6 +271,7 @@ export function startAdvPollPoller(client) {
 
     const active = stmts.listActive.all();
     for (const poll of active) {
+      if (isGuildBlocked(poll.guild_id)) continue;
       await renderAndUpdateEmbed(client, poll);
     }
   };

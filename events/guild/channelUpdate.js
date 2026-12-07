@@ -33,7 +33,7 @@ export default {
 
     try {
       const result = await _handleTicketRename(client, guildId, channelId, newChannel.name);
-      if (result?.ok) {
+      if (result?.ok && result.newCaseId) {
         logger.info(`[CHANNELUPDATE] Ticket recategorised in ${guildId}: ${result.oldCaseId} -> ${result.newCaseId}`);
       }
     } catch (err) {

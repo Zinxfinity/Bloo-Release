@@ -2,6 +2,7 @@ import { Events } from '@fluxerjs/core';
 import * as resilience from '../../handlers/resilience.js';
 import { getMemberRoleIds } from '../../config/guildPermissions.js';
 import { recordMemberJoin } from '../../handlers/memberTracking.js';
+import { bumpMemberCount } from '../../handlers/memberCountSync.js';
 import logger from '../../utils/logger.js';
 
 let _sendWelcome    = null;
@@ -19,6 +20,7 @@ export default {
     const guildId = member.guild?.id ?? member.guildId;
     logger.debug(`[JOIN] ${member.user?.id ?? member.id} joined ${guildId ?? 'an unknown server'}`);
     if (!guildId) return;
+    bumpMemberCount(guildId, 1);
 
     // Snapshot joinedAt + current roles now, while this member object is
     // still full (not partial), so a later GuildMemberRemove (which v3
@@ -52,6 +54,14 @@ export default {
       _rolePersist = mod?.restoreRoles ?? (() => {});
     }
     await resilience.runLight('rolePersist.restoreRoles', () => _rolePersist(client, member));
+
+    // Credited as a contributor before joining the support server.
+    if (guildId === process.env.VOTE_SUPPORT_GUILD_ID) {
+      await resilience.runLight('contributors.onJoin', async () => {
+        const { onSupportServerJoin } = await import('../../handlers/contributors.js');
+        await onSupportServerJoin(userId);
+      });
+    }
 
     // ── Analytics (light) ────────────────────────────────────────────────────
     if (!_recordJoin) {

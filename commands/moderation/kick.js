@@ -5,11 +5,13 @@ import { botCanActOnLive, canActOnLive, isGuildMember } from '../../config/guild
 import { parseUserMention } from '@fluxerjs/core';
 import { Permissions } from '../../config/guildPermissions.js';
 import { isPermissionError, notifyOwnerPermError } from '../../handlers/permissionGuard.js';
+import { explainFluxerError } from '../../utils/fluxerErrors.js';
 
 export default {
   name: 'kick',
   aliases: ['k'],
   description: 'Kick a member from the server.',
+  example: '{prefix}kick @Sam Breaking rule 3\n{prefix}kick 1234567890123456789',
   usage: '{prefix}kick <@user|id> [reason]',
   requiredPermission: Permissions.KICK_MEMBERS,
 
@@ -58,7 +60,7 @@ export default {
       );
     } catch (err) {
       if (isPermissionError(err)) await notifyOwnerPermError(client, guildId, 'kick', `Could not kick <@${targetId}>: ${err.message}`);
-      return message.reply({ embeds: [Embed.danger(`Kick failed: ${err.message}`).toJSON()] });
+      return message.reply({ embeds: [Embed.danger(`Kick failed: ${explainFluxerError(err)}`).toJSON()] });
     }
 
     const caseNum = await logAction({

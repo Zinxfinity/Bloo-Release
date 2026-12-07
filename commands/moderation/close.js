@@ -1,11 +1,13 @@
 import { Embed }        from '../../config/embeds.js';
 import { getTicketByChannel, closeTicketWithNotice, canCloseTicket, closeRequirementText } from '../../handlers/ticketSystem/index.js';
+import { takeCloseTag } from '../../handlers/ticketSystem/closeTags.js';
 
 export default {
   name: 'close',
   aliases: ['closeticket'],
-  description: 'Close the ticket you\'re in.',
-  usage: '{prefix}close [reason]',
+  description: 'Close the ticket you\'re in, optionally with a tag like re (Resolved) or dup (Duplicate).',
+  example: '{prefix}close\n{prefix}close Sorted, thanks for reaching out\n{prefix}close re Sorted, thanks\n{prefix}close dup See ticket 0031',
+  usage: '{prefix}close [tag] [reason]',
 
   requiredPermission: null,
   internalAccess: true, // checks the opener, support role and close requirement itself
@@ -40,9 +42,11 @@ export default {
       return;
     }
 
-    const reason = args.join(' ') || 'No reason provided';
+    // A close tag in front of the reason (b!close re Sorted): closeTags.js.
+    const { tag, rest } = takeCloseTag(guildId, args);
+    const reason = rest.join(' ') || 'No reason provided';
     // No delay override: closeTicketWithNotice uses the guild's close_delay_seconds,
     // same as !ticket close and the close reaction (this used to force 10s).
-    await closeTicketWithNotice(client, guildId, ticket, message.author, reason);
+    await closeTicketWithNotice(client, guildId, ticket, message.author, reason, { tag: tag?.label ?? null });
   },
 };

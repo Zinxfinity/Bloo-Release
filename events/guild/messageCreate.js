@@ -12,8 +12,13 @@ let _logMessageSent   = null;
 let _recordActivity   = null;
 let _handleAppealDM   = null;
 let _handleConfessDM  = null;
+let _handleServerConfession = null;
 let _handleDmResponse = null;
 let _auditLinks       = null;
+let _rememberMember   = null;
+let _heistInput       = null;
+let _onStickyMessage  = null;
+let _runSafeword      = null;
 
 export default {
   name: Events.MessageCreate,
@@ -24,24 +29,39 @@ export default {
     // happens once, generically, in events/client/ready.js via
     // client.ws.on('dispatch', ...), which covers this event too.
 
+    // ── Sticky messages ─────────────────────────────────────────────────────
+    // Before the bot check: feed posts and other bots push a sticky up too.
+    // Bloo's own sticky post is ignored inside the handler.
+    if (message.guildId) {
+      _onStickyMessage ??= (await import('../../handlers/stickyMessages.js').catch(() => null))?.onStickyChannelMessage ?? (() => {});
+      resilience.runLight('sticky.onMessage', () => _onStickyMessage(client, message));
+    }
+
     if (message.author?.bot) return;
+
+    // The author's roles came with this message. Remember them so automod,
+    // the word filter and link enforcement don't fetch the member again.
+    if (message.guildId && message.member) {
+      _rememberMember ??= (await import('../../handlers/staffSystem.js').catch(() => null))?.rememberMember ?? (() => {});
+      _rememberMember(message.guildId, message.author?.id, message.member);
+    }
 
     // ── DM routing, appeal, confession, and captcha DM handlers ──────────
     if (!message.guildId) {
       const content = message.content?.trim().toLowerCase() ?? '';
-      if (content.startsWith('appeal ')) {
+      if (content === 'appeal' || content.startsWith('appeal ')) {
         if (!_handleAppealDM) {
           try { ({ handleAppealDM: _handleAppealDM } = await import('../../commands/moderation/appeal.js')); } catch { _handleAppealDM = () => {}; }
         }
         await _handleAppealDM(message, client).catch(() => {});
         return;
       }
-      if (content.startsWith('confess ') || content.startsWith('confessreply ')) {
+      if (content.includes('confess')) {
         if (!_handleConfessDM) {
-          try { ({ handleConfessDM: _handleConfessDM } = await import('../../commands/fun/confess.js')); } catch { _handleConfessDM = () => {}; }
+          try { ({ handleConfessDM: _handleConfessDM } = await import('../../commands/fun/confess.js')); } catch { _handleConfessDM = async () => false; }
         }
-        await _handleConfessDM(message, client).catch(() => {});
-        return;
+        // Returns false for a DM that only happens to contain the word.
+        if (await _handleConfessDM(message, client).catch(() => true)) return;
       }
 
       // ── DM captcha response ─────────────────────────────────────────────
@@ -84,6 +104,18 @@ export default {
       // gets silently ignored there too.
       await handleMessage(client, message);
       return;
+    }
+
+    // ── Confessions typed in the server ─────────────────────────────────────
+    // Ahead of everything below on purpose. The transcript capture, message
+    // log, automod and word filter logs all record the author, which would
+    // undo the anonymity. A confession stops here.
+    if (message.content) {
+      if (!_handleServerConfession) {
+        const mod = await import('../../commands/fun/confess.js').catch(() => null);
+        _handleServerConfession = mod?.handleServerConfession ?? (async () => false);
+      }
+      if (await _handleServerConfession(client, message).catch(() => true)) return;
     }
 
     // ── Ticket transcript capture (light, part of ticketSystem, not the
@@ -153,12 +185,33 @@ export default {
     // straight back into the channel under the bot's name.
     if (linkBlocked) return;
 
+    // ── Safeword (critical) ─────────────────────────────────────────────────
+    // After the three checks above, so a message they removed never sets it
+    // off. A message that is the server's safeword stops here, used or
+    // refused, so it isn't also read as a command or a tag.
+    if (!_runSafeword) {
+      const mod = await import('../../handlers/safeWord.js').catch(() => null);
+      _runSafeword = mod?.runSafeword ?? (async () => false);
+    }
+    if (await resilience.runCritical('safeword.run', () => _runSafeword(client, message), { fallback: false })) return;
+
     // ── Link Auditor (light) ──────────────────────────────────────────────
     if (!_auditLinks) {
       const mod = await import('../../handlers/linkAuditor.js').catch(() => null);
       _auditLinks = mod?.auditMessage ?? (() => {});
     }
     await resilience.runLight('linkAuditor.auditMessage', () => _auditLinks(client, message));
+
+    // ── Heist input (light) ──────────────────────────────────────────────
+    // "join face", "go", "2" and the like, typed where a heist is running.
+    // Checks an in-memory set of channels first, so it costs nothing anywhere else.
+    // Never loaded where the economy is off (ECONOMY_ENABLED=false, or the release build).
+    if (!_heistInput) {
+      const { economyEnabled } = await import('../../config/features.js');
+      const mod = economyEnabled() ? await import('../../handlers/economy/heist/input.js').catch(() => null) : null;
+      _heistInput = mod?.handleHeistMessage ?? (async () => false);
+    }
+    if (await resilience.runLight('heist.input', () => _heistInput(client, message))) return;
 
     // ── Command routing ───────────────────────────────────────────────────
     // Custom commands/tags are resolved inside handleMessage, after real

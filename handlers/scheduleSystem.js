@@ -1,5 +1,6 @@
 import db from '../db.js';
 import logger from '../utils/logger.js';
+import { isGuildBlocked } from './guildBlacklist.js';
 import * as resilience from './resilience.js';
 import { isChannelInGuild } from '../utils/channelGuard.js';
 import { lockChannel, restoreChannel } from '../commands/moderation/lockdown.js';
@@ -90,6 +91,7 @@ export function initSchedule(client) {
   const tick = async () => {
     const due = stmts.getDue.all();
     for (const action of due) {
+      if (isGuildBlocked(action.guild_id)) continue;
       stmts.markDone.run(action.id);
       let payload = {};
       try { payload = JSON.parse(action.payload || '{}'); } catch { /* skip corrupt row */ continue; }

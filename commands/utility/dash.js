@@ -45,6 +45,7 @@ export default {
   name: 'dash',
   aliases: ['dashboard', 'dashaccess'],
   description: 'Choose who can use this server\'s dashboard, and what they can change.',
+  example: '{prefix}dash add @Alex mod\n{prefix}dash role add @Moderators mod\n{prefix}dash list\n{prefix}dash remove @Alex',
   usage: '{prefix}dash <add|remove|list> [@user] [viewer|mod|admin|co_owner]\n{prefix}dash role <add|remove> <@role> [viewer|mod|admin|co_owner]',
   requiredPermission: null, // custom gate below, not permission-bit based
   internalAccess: true, // subcommands gate themselves via resolveAccess

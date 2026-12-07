@@ -20,6 +20,7 @@ export default {
   name: 'alias',
   aliases: ['cmdalias'],
   description: 'Add your own names for commands, like {prefix}w for {prefix}warn.',
+  example: '{prefix}alias set boot kick\n{prefix}alias list\n{prefix}alias remove boot',
   usage: '{prefix}alias set <trigger> <command>\n{prefix}alias remove <trigger>\n{prefix}alias list\n{prefix}alias clear',
   category: 'utility',
 

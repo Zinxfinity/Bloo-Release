@@ -19,6 +19,7 @@ export default {
   name: 'remind',
   aliases: ['reminder', 'remindme'],
   description: 'Set a reminder for yourself.',
+  example: '{prefix}remind 30m Check the oven\n{prefix}remind 2h Team meeting\n{prefix}remind list\n{prefix}remind cancel 4',
   usage: '{prefix}remind <time> <message>\n{prefix}remind list\n{prefix}remind cancel <id>',
   requiredPermission: null,
 

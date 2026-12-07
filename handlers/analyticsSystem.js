@@ -1,6 +1,8 @@
 import db from '../db.js';
 import logger from '../utils/logger.js';
+import { isGuildBlocked } from './guildBlacklist.js';
 import * as resilience from './resilience.js';
+import { getCachedMemberCount } from './memberCountSync.js';
 
 // ─── Schema ───────────────────────────────────────────────────────────────────
 // This table set is also read (and, for analytics_config, written) by
@@ -258,25 +260,25 @@ export function startAnalyticsJob(client) {
   if (_analyticsTimer) return;
 
   // client.guilds?.cache is always undefined (GuildManager extends
-  // Collection directly, confirmed against @fluxerjs/core source), and the
-  // real Guild class has no memberCount field either, only a raw REST
-  // fetch with ?with_counts=true exposes one. Both bugs together meant
-  // this loop never ran at all and member_count was always NULL on every
-  // row it would have written anyway.
+  // Collection directly, confirmed against @fluxerjs/core source), so this
+  // iterates client.guilds itself. Member counts come from the saved count
+  // the gateway and joins/leaves keep current (handlers/memberCountSync.js).
+  // This used to ask Fluxer once per opted-in server, about 180 GET
+  // /guilds/:id in a burst every hour and on every restart, the same route
+  // that earned the 30-minute rate limit.
   const snap = async () => {
     const guilds = client.guilds ?? new Map();
     const now    = Date.now();
     const today  = new Date().toISOString().slice(0, 10);
 
     for (const [guildId] of guilds) {
-      if (!isAnalyticsEnabled(guildId)) continue;
+      if (!isAnalyticsEnabled(guildId) || isGuildBlocked(guildId)) continue;
       try {
         const periodStart = stmts.lastSnapshot.get(guildId)?.period_end ?? (now - 60 * 60 * 1000);
         const joins   = getJoinCount(guildId, periodStart, now);
         const leaves  = getLeaveCount(guildId, periodStart, now);
         const act     = stmts.activityForDate.get(guildId, today);
-        const countData = await client.rest.get(`/guilds/${guildId}?with_counts=true`).catch(() => null);
-        const memberCount = countData?.approximate_member_count ?? countData?.member_count ?? null;
+        const memberCount = getCachedMemberCount(guildId) || null;
 
         stmts.insertSnapshot.run(
           guildId, periodStart, now, joins, leaves, joins - leaves,

@@ -17,7 +17,7 @@ const guildId = () => process.env.BETA_GUILD_ID || process.env.VOTE_SUPPORT_GUIL
 const roleId  = () => process.env.BETA_ROLE_ID || null;
 export const betaConfigured = () => !!(guildId() && roleId());
 
-const API = () => (process.env.FLUXER_API || 'https://api.fluxer.app').replace(/\/+$/, '');
+import { restBase as API } from '../config/instance.js';
 
 export async function isBetaTester(userId) {
   if (!userId) return false;

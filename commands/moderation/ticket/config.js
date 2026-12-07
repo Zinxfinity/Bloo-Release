@@ -7,6 +7,7 @@ import {
   getTicketOptions as getOptions,
 } from '../../../handlers/ticketSystem/index.js';
 import { parseChannelId, parseRoleId, hexToInt, buildPanelEmbed } from './helpers.js';
+import { findTicketIssues, ticketNoticeBody } from '../../../handlers/ticketSystem/setupIssues.js';
 
 export async function handleConfig({ message, client, prefix, guildId, subCmd, rest }) {
   const PREFIX = prefix ?? process.env.PREFIX ?? 'b!';
@@ -89,6 +90,10 @@ export async function handleConfig({ message, client, prefix, guildId, subCmd, r
       const text = rest.join(' ').trim();
       if (!text) {
         await message.reply({ embeds: [Embed.warning(`Usage: \`${PREFIX}ticket title <text>\``).toJSON()] }).catch(() => {});
+        return;
+      }
+      if (text.length > 256) {
+        await message.reply({ embeds: [Embed.warning(`The panel title can be up to 256 characters (yours is ${text.length}).`).toJSON()] }).catch(() => {});
         return;
       }
       setTicketField(guildId, 'title', text);
@@ -213,6 +218,26 @@ export async function handleConfig({ message, client, prefix, guildId, subCmd, r
       return;
     }
 
+    // ── !ticket limit type|one ───────────────────────────
+    // type: one open ticket per ticket type (default). one: one open ticket
+    // at a time, so an open Partner ticket blocks a Support ticket too.
+    case 'limit': {
+      const v = rest[0]?.toLowerCase();
+      if (!['type', 'one'].includes(v)) {
+        const one = !!getConfig(guildId)?.one_ticket_total;
+        await message.reply({ embeds: [Embed.info(
+          `Right now **${one ? 'members can have one open ticket at a time' : 'members can have one open ticket of each type'}**.\n\n` +
+          `\`${PREFIX}ticket limit type\`: one open ticket of each type, so someone can have a Support and a Partner ticket open together (default).\n` +
+          `\`${PREFIX}ticket limit one\`: one open ticket at a time, whatever the type.`, 'How many tickets members can open').toJSON()] }).catch(() => {});
+        return;
+      }
+      setTicketField(guildId, 'one_ticket_total', v === 'one' ? 1 : 0);
+      await message.reply({ embeds: [Embed.success(v === 'one'
+        ? 'Members can now have one open ticket at a time. Tickets already open stay open.'
+        : 'Members can now have one open ticket of each type.').toJSON()] }).catch(() => {});
+      return;
+    }
+
     // ── !ticket remove ────────────────────────────────────
     // Deletes the live panel from Fluxer and clears the panel_message_id
     // from the DB so the next `!ticket panel` posts fresh without conflicts.
@@ -324,11 +349,25 @@ export async function handleConfig({ message, client, prefix, guildId, subCmd, r
           { name: 'Delete Delay',    value: `${cfg.close_delay_seconds ?? 10}s`,                 inline: true },
           { name: 'Close Emoji',     value: cfg.close_emoji || '❌',                             inline: true },
           { name: 'Who Can Close',   value: (cfg.opener_can_close ?? 1) !== 0 ? 'Opener and staff' : 'Staff only', inline: true },
+          { name: 'Open Tickets',    value: cfg.one_ticket_total ? 'One at a time' : 'One of each type', inline: true },
           { name: 'Options',         value: options.length
             ? options.map(o => `${o.emoji} ${o.label}`).join('\n')
             : '❌ none',
             inline: false },
         );
+
+      // A ticket type's own category or role beats the panel's, so one that's
+      // been deleted wouldn't show in the fields above.
+      const guild = client.guilds?.get?.(guildId);
+      if (guild?.channels?.size > 0 && guild?.roles?.size > 0) {
+        const issues = findTicketIssues(guildId, {
+          categoryExists: id => client.channels?.get?.(id)?.type === 4,
+          roleExists: id => guild.roles.has(id),
+        });
+        if (issues.length) {
+          embed.addFields({ name: '⚠️ Needs Fixing', value: ticketNoticeBody(issues, PREFIX).slice(0, 1024), inline: false });
+        }
+      }
 
       await message.reply({ embeds: [embed.toJSON()] }).catch(() => {});
       return;
@@ -339,4 +378,5 @@ export async function handleConfig({ message, client, prefix, guildId, subCmd, r
 export const CONFIG_SUBCOMMANDS = new Set([
   'setup', 'channel', 'category', 'role', 'title', 'description',
   'icon', 'banner', 'color', 'delay', 'remove', 'panel', 'status', 'closeemoji', 'openerclose',
+  'limit',
 ]);

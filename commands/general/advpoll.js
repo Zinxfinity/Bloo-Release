@@ -22,6 +22,7 @@ export default {
   name: 'advpoll',
   aliases: [],
   description: 'Make a poll with live results, one or several choices per person, and an end date.',
+  example: '{prefix}advpoll single 31/01/2027\nWhat should our next event be?\nPick one. Results show as votes come in.\nMovie night\nGame tournament\nArt contest',
   usage: '{prefix}advpoll <single|multiple> <end date dd/MM/yyyy>\n(then the question, a description and each choice, each on its own line)',
   category: 'general',
 

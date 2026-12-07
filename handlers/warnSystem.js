@@ -1,6 +1,8 @@
 import db from '../db.js';
 import logger from '../utils/logger.js';
+import { isGuildBlocked } from './guildBlacklist.js';
 import * as resilience from './resilience.js';
+import { isNotBannedError } from '../utils/notBanned.js';
 
 // An older release had warn_tempbans as (guild_id, user_id, unban_at,
 // warn_id) with no autoincrement id. CREATE TABLE IF NOT EXISTS won't fix
@@ -341,13 +343,26 @@ export function startUnbanChecker(client) {
   const check = async () => {
     const expired = stmts.getExpiredTempbans.all();
     for (const row of expired) {
+      if (isGuildBlocked(row.guild_id)) continue;
       try {
         await client.rest.delete(`/guilds/${row.guild_id}/bans/${row.user_id}`);
         stmts.markUnbanned.run(row.id);
         logger.info(`[UNBAN] Auto-unbanned ${row.user_id} in ${row.guild_id}`);
+        // The unban is a case like any other (Fluxer's audit log skips Bloo's
+        // own actions, so nothing else records it). Loaded here, not at the
+        // top, to keep modLog out of this file's import chain.
+        import('./modLog.js')
+          .then(m => m.logAction({
+            client, guildId: row.guild_id, action: 'unban', targetId: row.user_id,
+            executorId: client.user?.id ?? 'unknown', executorTag: 'Bloo',
+            reason: row.reason ? `Tempban ended (${String(row.reason).slice(0, 300)})` : 'Tempban ended',
+          }))
+          .catch(err => logger.warn(`[UNBAN] Case for ${row.user_id} in ${row.guild_id} not recorded:`, err?.message));
       } catch (err) {
-        // 404 = already unbanned, mark done anyway
-        if (err.statusCode === 404 || err.status === 404) {
+        // Already unbanned (by hand, an appeal, or Fluxer): mark done.
+        // Fluxer says so with a 400, not a 404, so this used to retry
+        // every minute forever.
+        if (isNotBannedError(err)) {
           stmts.markUnbanned.run(row.id);
         } else {
           logger.warn(`[UNBAN] Failed to unban ${row.user_id} in ${row.guild_id}:`, err.message);

@@ -19,6 +19,7 @@ export default {
   name: 'linkauditor',
   aliases: ['linkaudit'],
   description: 'Repost links from members as archived copies on web.archive.org. Staff aren\'t affected.',
+  example: '{prefix}linkauditor\n{prefix}linkauditor on\n{prefix}linkauditor off',
   usage: '{prefix}linkauditor [on|off]',
   category: 'moderation',
 

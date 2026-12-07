@@ -10,6 +10,7 @@
 // the changelog webhook. Commit messages from each deploy arrive as a draft
 // entry so nothing slips through, to be edited or deleted before publishing.
 import db from '../db.js';
+import { webhookHosts } from '../config/instance.js';
 
 export const TAGS = ['moderation', 'verification', 'tickets', 'xp', 'economy', 'community', 'feeds', 'dashboard', 'docs', 'commands', 'fixes', 'performance', 'security'];
 const MAX_TITLE = 120;
@@ -50,6 +51,10 @@ db.exec(`
     value TEXT
   );
 `);
+// Who an entry credits (2026-11-25): [{ name, user, kind, for }]. The 🏅 line
+// is written into the body when the draft is made; people with a user ID are
+// credited as Contributors when the release is published (creditRelease).
+try { db.exec(`ALTER TABLE changelog_entries ADD COLUMN credits TEXT NOT NULL DEFAULT '[]'`); } catch { /* already there */ }
 
 export class ChangelogError extends Error {
   constructor(message) { super(message); this.status = 400; }
@@ -82,7 +87,7 @@ const q = {
   drafts:       db.prepare(`SELECT * FROM changelog_entries WHERE release_id IS NULL ORDER BY position, id`),
   entry:        db.prepare(`SELECT * FROM changelog_entries WHERE id = ?`),
   maxPos:       db.prepare(`SELECT COALESCE(MAX(position), 0) AS p FROM changelog_entries WHERE release_id IS NULL`),
-  insert:       db.prepare(`INSERT INTO changelog_entries (title, body, tags, source, position, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`),
+  insert:       db.prepare(`INSERT INTO changelog_entries (title, body, tags, source, position, created_by, created_at, updated_at, credits) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`),
   update:       db.prepare(`UPDATE changelog_entries SET title = ?, body = ?, tags = ?, updated_at = ? WHERE id = ?`),
   del:          db.prepare(`DELETE FROM changelog_entries WHERE id = ?`),
   lastRelease:  db.prepare(`SELECT * FROM changelog_releases ORDER BY build DESC LIMIT 1`),
@@ -100,16 +105,38 @@ const q = {
   cfgDel:       db.prepare(`DELETE FROM changelog_config WHERE key = ?`),
 };
 
-const view = e => ({ id: e.id, title: e.title, body: e.body, tags: JSON.parse(e.tags || '[]'), source: e.source, createdAt: e.created_at, updatedAt: e.updated_at });
+const parseCredits = s => { try { const a = JSON.parse(s || '[]'); return Array.isArray(a) ? a : []; } catch { return []; } };
+const view = e => ({ id: e.id, title: e.title, body: e.body, tags: JSON.parse(e.tags || '[]'), credits: parseCredits(e.credits), source: e.source, createdAt: e.created_at, updatedAt: e.updated_at });
+
+// Credits from a day file or the dashboard: up to 10 of { name, user, kind, for }.
+// name is how they're shown (Aplyet#5424); user is their Fluxer ID, needed for
+// the Contributor badge; kind is idea (default), bug or other; for overrides
+// the "for suggesting this one" wording.
+export function cleanCredits(list) {
+  if (list == null) return [];
+  if (!Array.isArray(list)) throw new ChangelogError('credits must be a list.');
+  return list.slice(0, 10).map(c => {
+    const name = String(c?.name ?? '').trim().slice(0, 64);
+    if (!name) throw new ChangelogError('Each credit needs a name.');
+    const user = c?.user ? String(c.user).trim() : null;
+    if (user && !/^\d{15,22}$/.test(user)) throw new ChangelogError(`"${name}" has a user that isn't a Fluxer ID.`);
+    const kind = ['idea', 'bug', 'other'].includes(c?.kind) ? c.kind : 'idea';
+    const why = c?.for ? String(c.for).trim().slice(0, 120) : null;
+    return { name, user, kind, ...(why ? { for: why } : {}) };
+  });
+}
 
 // ── Drafts ──────────────────────────────────────────────────────────────────
 export function listDrafts() { return q.drafts.all().map(view); }
 
-export function addDraft({ title, body, tags }, by, source = 'manual') {
+export function addDraft({ title, body, tags, credits }, by, source = 'manual') {
   const now = Date.now();
+  const people = cleanCredits(credits);
+  let text = cleanText(body, MAX_BODY, 'Body', false);
+  for (const c of people) text = withMention(text, c.name, c.for ?? MENTION_REASONS[c.kind]);
   const id = Number(q.insert.run(
-    cleanText(title, MAX_TITLE, 'Title'), cleanText(body, MAX_BODY, 'Body', false),
-    JSON.stringify(cleanTags(tags)), source, q.maxPos.get().p + 1, by ?? null, now, now,
+    cleanText(title, MAX_TITLE, 'Title'), text,
+    JSON.stringify(cleanTags(tags)), source, q.maxPos.get().p + 1, by ?? null, now, now, JSON.stringify(people),
   ).lastInsertRowid);
   return view(q.entry.get(id));
 }
@@ -133,6 +160,178 @@ export function editDraft(id, { title, body, tags }) {
 }
 
 export function deleteDraft(id) { q.del.run(draftOrThrow(id).id); }
+
+// ── Honourable mentions ─────────────────────────────────────────────────────
+// One line at the end of a draft: "🏅 **Honourable mention:** Name#1234, for
+// reporting this one." A second person joins the same line ("A, B, for ...").
+const MENTION_RE = /\n*🏅 \*\*Honourable mention:\*\* ([^\n]*?), (for [^\n]*)$/;
+export const MENTION_REASONS = { bug: 'for reporting this one.', idea: 'for suggesting this one.', other: 'for helping with this one.' };
+
+// The body with `name` added to its 🏅 line (made if there isn't one).
+function withMention(text, name, why) {
+  const who = String(name ?? '').trim().slice(0, 64);
+  if (!who) throw new ChangelogError('Who should be mentioned?');
+  let reason = String(why ?? '').trim() || MENTION_REASONS.idea;
+  if (!/^for\b/i.test(reason)) reason = `for ${reason}`;
+  if (!/[.!?]$/.test(reason)) reason += '.';
+  const body = String(text ?? '').replace(/\s+$/, '');
+  const had = body.match(MENTION_RE);
+  if (!had) return `${body}${body ? '\n\n' : ''}🏅 **Honourable mention:** ${who}, ${reason}`;
+  const names = had[1].split(/,\s*/);
+  if (names.some(n => n.toLowerCase() === who.toLowerCase())) return body; // already there
+  return body.replace(MENTION_RE, `\n\n🏅 **Honourable mention:** ${[...names, who].join(', ')}, ${had[2]}`);
+}
+
+export function addMention(id, name, why) {
+  const e = draftOrThrow(id);
+  const next = withMention(e.body, name, why);
+  return next === e.body.replace(/\s+$/, '') ? view(e) : editDraft(e.id, { body: next });
+}
+
+// A credit written as Name#1234 (how people are usually named in day files)
+// turned into a Fluxer user ID (2026-12-06). Only an exact username and tag
+// counts, never a display name or a partial match. Looked up in this order:
+// another changelog credit that already ties that name to an ID, then the
+// members of Bloo's support server, where reporters usually are. null when
+// it can't be told for sure. `seen` caches lookups for one publish.
+const TAGGED = /^(.+)#(\d{4})$/;
+export async function resolveCreditName(name, seen = new Map()) {
+  const m = String(name ?? '').trim().match(TAGGED);
+  if (!m) return null;
+  const key = `${m[1].toLowerCase()}#${m[2]}`;
+  if (seen.has(key)) return seen.get(key);
+  let found = null;
+
+  const known = new Set();
+  for (const row of db.prepare(`SELECT credits FROM changelog_entries WHERE credits LIKE ?`).all(`%${m[2]}%`)) {
+    for (const c of parseCredits(row.credits)) if (c.user && nameKey(c.name) === key) known.add(String(c.user));
+  }
+  if (known.size === 1) found = [...known][0];
+
+  if (!found && known.size === 0) {
+    const { contributorRoleGuild } = await import('./contributors.js');
+    const { restBase } = await import('../config/instance.js');
+    const guild = contributorRoleGuild(), token = process.env.FLUXER_BOT_TOKEN;
+    if (guild && token) {
+      const match = list => (Array.isArray(list) ? list : [])
+        .map(x => x.user ?? x)
+        .filter(u => u?.id && String(u.username ?? '').toLowerCase() === m[1].toLowerCase() && String(u.discriminator ?? '') === m[2]);
+      const get = async path => {
+        const r = await fetch(`${restBase()}${path}`, { headers: { Authorization: `Bot ${token}` }, signal: AbortSignal.timeout(10_000) }).catch(() => null);
+        return r?.ok ? r.json().catch(() => null) : null;
+      };
+      let hits = match(await get(`/guilds/${guild}/members/search?query=${encodeURIComponent(m[1])}&limit=25`));
+      // The search can miss; the support server is small enough to list.
+      for (let after = '0', page = 0; !hits.length && page < 10; page++) {
+        const batch = await get(`/guilds/${guild}/members?limit=1000&after=${after}`);
+        if (!Array.isArray(batch) || !batch.length) break;
+        hits = match(batch);
+        after = String(batch[batch.length - 1]?.user?.id ?? '');
+        if (batch.length < 1000 || !after) break;
+      }
+      const ids = new Set(hits.map(u => String(u.id)));
+      if (ids.size === 1) found = [...ids][0];
+    }
+  }
+  seen.set(key, found);
+  return found;
+}
+
+// After publishing: credit everyone the release's entries name as a
+// Contributor (badge, role, Contributors page), once per entry. A credit with
+// only Name#1234 is looked up (resolveCreditName) and its ID saved on the
+// entry. Returns who was credited and who couldn't be matched to a user.
+export async function creditRelease(release, by = null) {
+  const { creditContributor, hasChangelogCredit } = await import('./contributors.js');
+  const credited = [], nameOnly = [];
+  const seen = new Map();
+  const save = db.prepare('UPDATE changelog_entries SET credits = ? WHERE id = ?');
+  for (const e of release?.entries ?? []) {
+    let changed = false;
+    for (const c of e.credits ?? []) {
+      if (!c.user) {
+        const id = await resolveCreditName(c.name, seen).catch(() => null);
+        if (id) { c.user = id; changed = true; }
+      }
+      if (changed && e.id) { save.run(JSON.stringify(e.credits), e.id); changed = false; }
+      if (!c.user) { nameOnly.push(c.name); continue; }
+      const note = String(e.title).slice(0, 200); // just what they helped with
+      if (hasChangelogCredit(c.user, e.title)) continue;
+      try {
+        await creditContributor({ userId: c.user, name: c.name.replace(/#\d+$/, ''), kind: c.kind, note }, by);
+        credited.push(c.name);
+      } catch { nameOnly.push(c.name); }
+    }
+  }
+  return { credited, nameOnly };
+}
+
+// Give a person their ID on every published entry that names them without
+// one, and credit them as a Contributor once per entry (2026-12-05). Covers
+// day-file credits written without `user` (publish could only list those as
+// "named without an ID") and 🏅 lines typed straight into an entry's text,
+// which had no credit at all. name is how they were written, like
+// Aplyet#5424.
+//
+// A person is often credited by hand (b!contributor add) when their idea or
+// report comes in, so the matching entry would be a second line for the same
+// thing: that doubled eight credits on 2026-12-05. So nothing is credited
+// unless picked: pick is null for a preview (nothing written), 'all', or a
+// list of the 1-based numbers the preview showed. Picked entries get the ID
+// written into their credits and a Contributor credit. Returns
+// { entries: [{ n, title, version, credited }], existing: [notes] }.
+const nameKey = n => String(n ?? '').trim().toLowerCase();
+const KIND_FROM_TEXT = text => (/\breport/i.test(text) ? 'bug' : /\b(suggest|asking|asked|idea)/i.test(text) ? 'idea' : 'other');
+export async function creditPastEntries(name, userId, by = null, pick = null) {
+  const who = nameKey(name);
+  if (!who) throw new ChangelogError('Whose name should be matched?');
+  if (!/^\d{15,22}$/.test(String(userId ?? ''))) throw new ChangelogError('That isn\'t a Fluxer user.');
+  const { creditContributor, listContributions, hasChangelogCredit } = await import('./contributors.js');
+  const rows = db.prepare(`
+    SELECT e.*, r.version FROM changelog_entries e JOIN changelog_releases r ON r.id = e.release_id
+    ORDER BY r.build, e.position, e.id`).all();
+  const save = db.prepare('UPDATE changelog_entries SET credits = ? WHERE id = ?');
+  const theirs = () => listContributions().filter(r => r.user_id === String(userId));
+
+  // Entries that name them and don't carry a credit for them yet.
+  const found = [];
+  for (const row of rows) {
+    const credits = parseCredits(row.credits);
+    let credit = credits.find(c => nameKey(c.name) === who);
+    if (credit?.user && credit.user !== String(userId)) continue; // someone else with that name
+    if (!credit) {
+      const line = String(row.body ?? '').replace(/\s+$/, '').match(MENTION_RE);
+      if (!line || !line[1].split(/,\s*/).some(n => nameKey(n) === who)) continue;
+      credit = { name: String(name).trim().slice(0, 64), user: null, kind: KIND_FROM_TEXT(line[2]) };
+      credits.push(credit);
+    }
+    const note = String(row.title).slice(0, 200);
+    if (hasChangelogCredit(userId, row.title)) continue; // already credited for this entry
+    found.push({ row, credits, credit, note, n: found.length + 1 });
+  }
+
+  const chosen = pick === 'all' ? new Set(found.map(f => f.n))
+    : Array.isArray(pick) ? new Set(pick.map(Number)) : new Set();
+  const bad = [...chosen].filter(n => !found.some(f => f.n === n));
+  if (bad.length) throw new ChangelogError(`No entry ${bad.map(n => `#${n}`).join(', ')} in the list. Run it without numbers to see the list again.`);
+
+  for (const f of found) {
+    if (!chosen.has(f.n)) continue;
+    f.credit.user = String(userId);
+    save.run(JSON.stringify(f.credits), f.row.id);
+    await creditContributor({ userId: String(userId), name: f.credit.name.replace(/#\d+$/, ''), kind: f.credit.kind ?? 'idea', note: f.note }, by);
+  }
+  return {
+    entries: found.map(f => ({ n: f.n, title: f.row.title, version: f.row.version, credited: chosen.has(f.n) })),
+    existing: theirs().filter(r => !chosen.size || !found.some(f => chosen.has(f.n) && f.note === r.note)).map(r => r.note || '(no note)'),
+  };
+}
+
+export function removeMention(id) {
+  const e = draftOrThrow(id);
+  if (!MENTION_RE.test(e.body.replace(/\s+$/, ''))) return null;
+  return editDraft(e.id, { body: e.body.replace(/\s+$/, '').replace(MENTION_RE, '') });
+}
 
 // Deploy commits become one draft per deploy, listing each new commit once.
 // `commits` is [{ sha, subject }], oldest first. Returns the draft or null.
@@ -210,7 +409,10 @@ function inline(s) {
     .replace(/`([^`]+)`/g, '<code>$1</code>')
     .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
     .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>')
-    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (m, text, url) => `<a href="${url}" rel="noopener">${text}</a>`);
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (m, text, url) => `<a href="${url}" rel="noopener">${text}</a>`)
+    // A site path like /docs/api/ gets the site's address, so it works on the
+    // changelog page, in the RSS feed and on a self-hosted copy alike.
+    .replace(/\[([^\]]+)\]\((\/(?!\/)[^\s)]*)\)/g, (m, text, path) => `<a href="${SITE()}${path}">${text}</a>`);
 }
 export function renderMarkdown(md) {
   const out = [];
@@ -252,7 +454,12 @@ export function rss() {
 }
 
 // ── Webhook ─────────────────────────────────────────────────────────────────
-const WEBHOOK_RE = /^https:\/\/(api\.)?fluxer\.app\/(api\/)?(v\d+\/)?webhooks\/\d+\/[\w-]+$/;
+// A webhook on Fluxer's servers or the self-hosted instance's (config/instance.js).
+const WEBHOOK_PATH = /^\/(api\/)?(v\d+\/)?webhooks\/\d+\/[\w-]+$/;
+const WEBHOOK_RE = { test: (v) => {
+  try { const u = new URL(v); return u.protocol === 'https:' && webhookHosts().has(u.host.toLowerCase()) && WEBHOOK_PATH.test(u.pathname) && !u.search; }
+  catch { return false; }
+} };
 export function getWebhookUrl() { return q.cfgGet.get('webhook_url')?.value || process.env.CHANGELOG_WEBHOOK_URL || ''; }
 export function webhookSummary() {
   const url = getWebhookUrl();
@@ -263,7 +470,7 @@ export function webhookSummary() {
 export function setWebhookUrl(url) {
   const v = String(url ?? '').trim();
   if (!v) { q.cfgDel.run('webhook_url'); return webhookSummary(); }
-  if (!WEBHOOK_RE.test(v)) throw new ChangelogError('That does not look like a Fluxer webhook URL (https://api.fluxer.app/webhooks/<id>/<token>).');
+  if (!WEBHOOK_RE.test(v)) throw new ChangelogError('That does not look like a Fluxer webhook URL (like https://api.fluxer.app/webhooks/<id>/<token>).');
   q.cfgSet.run('webhook_url', v);
   return webhookSummary();
 }
@@ -344,7 +551,7 @@ export async function postRelease(releaseId) {
       await send(url, {
         username: 'Bloo Updates', avatar_url: process.env.BLOO_PFP_URL || `${SITE()}/assets/bloo-pfp.png`, embeds,
         content: ping ? `<@&${role}>` : undefined,
-        allowed_mentions: { parse: [], roles: ping ? [role] : [] },
+        allowed_mentions: { roles: ping ? [role] : [] }, // no `parse`: Fluxer refuses it alongside `roles`
       });
       ping = false;
     }

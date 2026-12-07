@@ -11,6 +11,8 @@
 //  !rolemenu create <title>           , start a new menu (guided)
 //  !rolemenu add <menuId> <@role> <emoji> <description>
 //  !rolemenu remove <menuId> <@role>  , remove a role from menu
+//  !rolemenu swap <menuId> <@old> <@new> , change an option's role, keeping its
+//                                       emoji, description, place and access rules
 //  !rolemenu post <menuId> [#channel] , post / repost embed
 //  !rolemenu delete <menuId>          , delete menu + embed
 //  !rolemenu list                     , list all menus
@@ -40,6 +42,7 @@ import { emojiRoute } from '../../handlers/reactionRoles.js';
 // imported here so the tables exist with every column before this command's
 // queries run, whichever process or module touches them first.
 import '../../handlers/rolemenus.js';
+import { explainFluxerError, describeFluxerError } from '../../utils/fluxerErrors.js';
 
 // ── DB helpers ────────────────────────────────────────────────
 function getMenu(id, guildId) {
@@ -60,10 +63,17 @@ function getAllMenus(guildId) {
 // Convert stored emoji key back to a renderable Fluxer string:
 //   "name:id"    → <:name:id>   (standard custom emoji)
 //   "a_name:id"  → <a:name:id>  (animated custom emoji, name starts with a_)
-//   anything else → raw unicode (already renderable)
+//   anything else → unicode, with U+FE0F put back where it's needed
+// Unicode keys are stored without U+FE0F so reactions match, but emoji that
+// default to text style (⚠ 🗒 ❤ ☀ and keycaps) then drew as plain symbols in
+// the posted menu. Skin tone modifiers already force the emoji style.
 function emojiDisplay(stored) {
   const match = stored.match(/^(a_)?(\w+):(\d+)$/);
-  if (!match) return stored;
+  if (!match) {
+    return stored
+      .replace(/\p{Extended_Pictographic}(?![\uFE0F\u{1F3FB}-\u{1F3FF}])/gu, ch => /\p{Emoji_Presentation}/u.test(ch) ? ch : ch + '\uFE0F')
+      .replace(/([0-9#*])\u20E3/g, '$1\uFE0F\u20E3');
+  }
   const animated = match[1] ? 'a' : '';
   return `<${animated}:${match[2]}:${match[3]}>`;
 }
@@ -120,7 +130,8 @@ export default {
   name: 'rolemenu',
   aliases: ['rmenu', 'rm'],
   description: 'Make a role menu: one message where members pick their own roles by reacting.',
-  usage: '{prefix}rolemenu <create | add | remove | list | config | post | delete | status> [args]',
+  example: '{prefix}rolemenu create Pick your colour\n{prefix}rolemenu add 1 @Red 🔴 Red name colour\n{prefix}rolemenu swap 1 @Red @Crimson\n{prefix}rolemenu config 1 exclusive true\n{prefix}rolemenu post 1 #roles\n{prefix}rolemenu list',
+  usage: '{prefix}rolemenu <create | add | remove | swap | list | config | post | delete | status> [args]',
   category: 'moderation',
 
   requiredPermission: Permissions.BAN_MEMBERS,
@@ -138,7 +149,8 @@ export default {
 
       // ── create <title> ───────────────────────────────────────
       case 'create': {
-        const title = rest.join(' ').trim() || 'Role Menu';
+        // Same 100 limit as `rolemenu edit title`; it becomes the embed title.
+        const title = (rest.join(' ').trim() || 'Role Menu').slice(0, 100);
         const result = db.prepare(`
           INSERT INTO role_menus (guild_id, title) VALUES (?, ?)
         `).run(guildId, title);
@@ -205,6 +217,37 @@ export default {
         if (!result.changes) { await message.reply({ embeds: [Embed.warning('Not Found').setDescription(`That role is not in menu **#${menuId}**.`).toJSON()] }); return; }
 
         await message.reply({ embeds: [Embed.success('Entry Removed').setDescription(`<@&${roleId}> removed from menu **#${menuId}**.\nRun \`${PREFIX}rolemenu post ${menuId}\` to repost.`).toJSON()] }).catch(() => {});
+        break;
+      }
+
+      // ── swap <menuId> <@old> <@new> ──────────────────────────
+      // Same as changing the role on the dashboard (2026-11-25).
+      case 'swap':
+      case 'changerole': {
+        const [menuIdStr, oldArg, newArg] = rest;
+        const menuId = parseInt(menuIdStr, 10);
+        const usage = `Usage: \`${PREFIX}rolemenu swap <menuId> <@old role> <@new role>\``;
+        const menu = Number.isNaN(menuId) ? null : getMenu(menuId, guildId);
+        if (!menu) { await message.reply({ embeds: [Embed.warning('Not Found').setDescription(`No menu with that ID in this server.\n${usage}`).toJSON()] }); return; }
+        const oldId = parseRoleId(oldArg), newId = parseRoleId(newArg);
+        if (!oldId || !newId) { await message.reply({ embeds: [Embed.warning('Two Roles Needed').setDescription(usage).toJSON()] }); return; }
+        if (newId === guildId) { await message.reply({ embeds: [Embed.warning('Not That One').setDescription('@everyone can\'t be a role menu option.').toJSON()] }); return; }
+        const entry = db.prepare('SELECT * FROM role_menu_entries WHERE menu_id = ? AND role_id = ?').get(menuId, oldId);
+        if (!entry) { await message.reply({ embeds: [Embed.warning('Not in This Menu').setDescription(`<@&${oldId}> isn't an option in menu **#${menuId}**.`).toJSON()], allowedMentions: { parse: [] } }); return; }
+        if (db.prepare('SELECT 1 FROM role_menu_entries WHERE menu_id = ? AND role_id = ?').get(menuId, newId)) {
+          await message.reply({ embeds: [Embed.warning('Already There').setDescription(`<@&${newId}> is already an option in menu **#${menuId}**.`).toJSON()], allowedMentions: { parse: [] } }); return;
+        }
+        const grantBlock = await roleGrantBlock(client, guildId, message.author.id, newId);
+        if (grantBlock) { await message.reply({ embeds: [Embed.denied(grantBlock).toJSON()] }).catch(() => {}); return; }
+
+        db.transaction(() => {
+          const label = entry.label === `<@&${oldId}>` ? `<@&${newId}>` : entry.label === `Role ${oldId}` ? `Role ${newId}` : entry.label;
+          db.prepare('UPDATE role_menu_entries SET role_id = ?, label = ? WHERE menu_id = ? AND role_id = ?').run(newId, label, menuId, oldId);
+          try {
+            db.prepare('UPDATE OR IGNORE role_menu_entry_blocks SET entry_role_id = ? WHERE guild_id = ? AND menu_id = ? AND entry_role_id = ?').run(newId, guildId, menuId, oldId);
+          } catch { /* no access rules table yet */ }
+        })();
+        await message.reply({ embeds: [Embed.success('Role Changed').setDescription(`The ${entry.emoji?.includes(':') ? 'option' : `${entry.emoji} option`} in menu **#${menuId}** now gives <@&${newId}> instead of <@&${oldId}>.\nRun \`${PREFIX}rolemenu post ${menuId}\` so the posted menu shows it.`).toJSON()], allowedMentions: { parse: [] } }).catch(() => {});
         break;
       }
 
@@ -294,13 +337,14 @@ export default {
           // function" for at least one channel type on v2.0.1's SDK.
           msg = await client.rest.post(`/channels/${channelId}/messages`, { body: { embeds: [embed.toJSON()] } });
         } catch (err) {
-          await message.reply({ embeds: [Embed.danger('Send Failed').setDescription(`Could not post menu in <#${channelId}>: ${err.message}`).toJSON()] }).catch(() => {});
+          await message.reply({ embeds: [Embed.danger('Send Failed').setDescription(`Could not post menu in <#${channelId}>: ${explainFluxerError(err)}`).toJSON()] }).catch(() => {});
           return;
         }
 
         // Add reactions via REST PUT, msg.react() is broken in FluxerJS.
         // Stored format: "name:id" for custom emoji, raw unicode for standard emoji.
         const reactFailed = [];
+        let reactWhy = null;
         for (const entry of entries) {
           try {
             const emojiKey = emojiRoute(entry.emoji);
@@ -310,6 +354,7 @@ export default {
           } catch (err) {
             console.warn(`[RM] react failed for menu #${menuId} emoji ${entry.emoji}: ${err.message}`);
             reactFailed.push(entry.emoji);
+            reactWhy ??= describeFluxerError(err).message;
           }
         }
 
@@ -317,7 +362,7 @@ export default {
 
         const successDesc = `Menu **#${menuId}** posted in <#${channelId}>.\nMessage ID: \`${msg.id}\`` +
           (reactFailed.length
-            ? `\n\n⚠️ ${reactFailed.length} reaction(s) failed, bot may lack access to: ${reactFailed.join(', ')}`
+            ? `\n\n⚠️ ${reactFailed.length} reaction(s) couldn't be added: ${reactFailed.join(', ')}\n${reactWhy ?? ''}`
             : '');
         if (reactFailed.length) console.warn(`[RM] react failures for menu #${menuId}: ${reactFailed.join(', ')}`);
         await message.reply({ embeds: [Embed.success('Role Menu Posted').setDescription(successDesc).toJSON()] }).catch(() => {});
@@ -385,6 +430,7 @@ export default {
           `\`${PREFIX}rolemenu create <title>\`: create a new menu`,
           `\`${PREFIX}rolemenu add <id> <@role> <emoji> [desc]\`: add a role`,
           `\`${PREFIX}rolemenu remove <id> <@role>\`: remove a role`,
+          `\`${PREFIX}rolemenu swap <id> <@old> <@new>\`: change an option's role`,
           `\`${PREFIX}rolemenu config <id> <option> <value>\`: configure`,
           `\`${PREFIX}rolemenu post <id> [#channel]\`: post / repost`,
           `\`${PREFIX}rolemenu delete <id>\`: delete menu`,

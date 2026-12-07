@@ -40,6 +40,7 @@ export default {
   name:    'bugreport',
   aliases: ['report'],
   description: 'Report a bug to the Bloo team. Attach a screenshot if it helps.',
+  example: '{prefix}bugreport The rank card shows the wrong level after an XP reset',
   usage:   '{prefix}bugreport <description>',
   category: 'general',
 

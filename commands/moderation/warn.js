@@ -26,17 +26,18 @@ export default {
   name: 'warn',
   aliases: ['w', 'warns', 'warnings'],
   description: 'Warn a member. Also see, remove and clear warnings, and set what happens after a number of them.',
+  example: '{prefix}warn @Sam Off-topic spam\n{prefix}warns @Sam\n{prefix}warn remove 15\n{prefix}warn clear @Sam\n{prefix}warn config threshold 3 mute 1h\n{prefix}warn config warnlog #mod-logs\n{prefix}warn config decay 30',
   usage: '{prefix}warn <@user|id> [reason]\n{prefix}warns <@user|id>\n{prefix}warn remove <id>\n{prefix}warn clear <@user|id>\n{prefix}warn config [threshold|warnlog|notice|decay]',
   requiredPermission: Permissions.KICK_MEMBERS,
 
   cooldown: 3,
 
-  async execute({ message, args, prefix, client }) {
+  async execute({ message, args, prefix, client, invokedName }) {
     const guildId    = message.guildId;
     const executorId = message.author.id;
     if (!guildId) return;
 
-    const cmdName = message.content.slice(prefix?.length ?? 2).trim().split(/\s+/)[0].toLowerCase();
+    const cmdName = invokedName ?? message.content.slice(prefix?.length ?? 2).trim().split(/\s+/)[0].toLowerCase();
     const sub     = args[0]?.toLowerCase();
 
     // !warns @user, view warnings (also !warn warnings @user)

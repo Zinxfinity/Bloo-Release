@@ -5,6 +5,7 @@ import { logAction } from '../../handlers/modLog.js';
 import { parseUserMention } from '@fluxerjs/core';
 import { Permissions } from '../../config/guildPermissions.js';
 import { isPermissionError, notifyOwnerPermError } from '../../handlers/permissionGuard.js';
+import { explainFluxerError } from '../../utils/fluxerErrors.js';
 
 const MAX_TIMEOUT_MS = 28 * 24 * 60 * 60 * 1000;
 
@@ -37,17 +38,18 @@ export default {
   name: 'mute',
   aliases: ['unmute', 'timeout', 'untimeout', 'silence', 'unsilence', 'm'],
   description: 'Time out a member so they can\'t talk. Leave out the time to see whether they\'re timed out.',
+  example: '{prefix}mute @Sam 10m Spamming\n{prefix}mute @Sam 2h\n{prefix}mute @Sam\n{prefix}mute @Sam off Appeal accepted\n{prefix}unmute @Sam',
   usage: '{prefix}mute <@user|id> <time> [reason]\n{prefix}mute <@user|id> off [reason]\n{prefix}mute <@user|id>  (see whether they\'re timed out)\n{prefix}unmute <@user|id> [reason]',
   requiredPermission: Permissions.MODERATE_MEMBERS,
 
   cooldown: 3,
 
-  async execute({ message, args, prefix, client }) {
+  async execute({ message, args, prefix, client, invokedName }) {
     const guildId    = message.guildId;
     const executorId = message.author.id;
     if (!guildId) return;
 
-    const cmdName  = message.content.slice(prefix?.length ?? 2).trim().split(/\s+/)[0].toLowerCase();
+    const cmdName  = invokedName ?? message.content.slice(prefix?.length ?? 2).trim().split(/\s+/)[0].toLowerCase();
     const isUnmute = ['unmute', 'untimeout', 'unsilence'].includes(cmdName);
 
     const targetId = parseUserId(args[0]);
@@ -111,7 +113,7 @@ export default {
       });
     } catch (err) {
       if (isPermissionError(err)) await notifyOwnerPermError(client, guildId, isRemoval ? 'unmute' : 'mute', `Could not ${isRemoval ? 'unmute' : 'mute'} <@${targetId}>: ${err.message}`);
-      return message.reply({ embeds: [Embed.danger(`${isRemoval ? 'Unmute' : 'Mute'} failed: ${err.message}`).toJSON()] });
+      return message.reply({ embeds: [Embed.danger(`${isRemoval ? 'Unmute' : 'Mute'} failed: ${explainFluxerError(err)}`).toJSON()] });
     }
 
     const targetUser = await client.rest.get(`/users/${targetId}`).catch(() => null);

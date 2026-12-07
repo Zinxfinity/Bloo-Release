@@ -6,6 +6,7 @@
 // role's own permissions.
 
 import db from '../db.js';
+import { previewingAs } from '../config/ownerPreview.js';
 import { getMemberPermissionBits, fetchLiveRoles, Permissions } from '../config/guildPermissions.js';
 
 // ─── Schema ───────────────────────────────────────────────────────────────────
@@ -84,7 +85,7 @@ export function checkCommandAccess(guildId, userId, commandName, defaultPermissi
   // Bot Owner (env) always passes, regardless of any override or built-in
   // default, for every command, that's the actual developer.
   const botOwners = (process.env.BOT_OWNERS ?? '').split(',').map(s => s.trim()).filter(Boolean);
-  if (botOwners.includes(userId)) return { allowed: true, reason: null, disabled: false };
+  if (botOwners.includes(userId) && !previewingAs(userId)) return { allowed: true, reason: null, disabled: false };
 
   // Disabled applies to everyone except the bot owner and the server owner
   // (checked below). It used to come first, so `!permissions disable
@@ -245,3 +246,17 @@ export function requirementPhrase(guildId, commandName, defaultPermission) {
   if (['Server Owner', 'Bot Owner'].includes(label)) return `the ${label}`;
   return `the **${label}** permission`;
 }
+
+// ─── Sub-permissions ──────────────────────────────────────────────────────────
+// Parts of a command with their own resolveAccess() check. b!permissions and
+// the dashboard's Command Permissions page set them like a command. The parent
+// command's own check still runs first. b!ban mass (massban) and b!role mass
+// (massrole) are left out on purpose: they stay Server Owner only.
+export const SUB_PERMISSIONS = {
+  softban:     { parent: 'ban', usage: 'ban soft',     what: 'Ban and unban at once to clear their messages', default: Permissions.KICK_MEMBERS },
+  hardban:     { parent: 'ban', usage: 'ban hard',     what: 'Ban without deleting their messages',          default: Permissions.KICK_MEMBERS },
+  banpending:  { parent: 'ban', usage: 'ban pending',  what: 'See bans waiting for approval',                 default: Permissions.KICK_MEMBERS },
+  banconfig:   { parent: 'ban', usage: 'ban config',   what: 'Change ban approval, limits and the ban log',   default: Permissions.BAN_MEMBERS },
+  banoverride: { parent: 'ban', usage: 'ban override', what: 'Let someone skip the ban limit and approval',  default: Permissions.BAN_MEMBERS },
+  banunlock:   { parent: 'ban', usage: 'ban unlock',   what: 'Lift a ban-limit lockout',                      default: Permissions.BAN_MEMBERS },
+};

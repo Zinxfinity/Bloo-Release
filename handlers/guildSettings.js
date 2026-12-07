@@ -33,6 +33,17 @@ const stmts = {
   `),
 };
 
+// ─── Prefix rules ─────────────────────────────────────────────────────────────
+// Shared by b!prefix and the dashboard.
+export function prefixProblem(p) {
+  const s = String(p ?? '');
+  if (!s) return 'The prefix can\'t be empty.';
+  if (s.length > 10) return 'The prefix must be 10 characters or fewer.';
+  if (/\s/.test(s)) return 'The prefix can\'t contain spaces.';
+  if (/^[<@#:]/.test(s)) return 'The prefix can\'t start with <, @, # or :, since those start mentions and emoji.';
+  return null;
+}
+
 // ─── ensure ───────────────────────────────────────────────────────────────────
 export function ensureGuild(guildId) {
   stmts.ensure.run(guildId, process.env.PREFIX ?? 'b!');

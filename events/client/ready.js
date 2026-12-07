@@ -4,6 +4,7 @@ import logger from '../../utils/logger.js';
 import { bumpGatewayEvent } from '../../handlers/gatewayActivity.js';
 import { economyEnabled as isEconomySubsystemEnabled } from '../../config/features.js';
 import { siteHost } from '../../config/site.js';
+import { isHostedCopy } from '../../config/instance.js';
 
 // ─── Boot guard, prevents double-fire on reconnect ──────────────────────────
 let _booted = false;
@@ -38,6 +39,36 @@ const STATUS_MESSAGES = [
   'b!invite to bring me to another server',
   'b!warnings to check your record',
   'configurable from the dashboard, mostly by me not breaking it',
+  'b!help <command> explains anything',
+  'b!xp rank to see your level',
+  'b!card to restyle your rank card',
+  'b!remindme so you don\'t forget',
+  'b!poll when nobody can decide',
+  'b!giveaway for free stuff, someone else\'s',
+  'b!suggest your best idea',
+  'b!feedback if something bugs you',
+  'b!vote to help more servers find me',
+  'b!starboard for the hall of fame',
+  'b!tag to save answers you repeat',
+  'b!welcome card for a proper hello',
+  'b!rr for self-assign roles',
+  'b!rolemenu for tidy role picking',
+  'b!automod so you can sleep',
+  'b!antiraid keeps the door shut',
+  'b!lockdown when it gets spicy',
+  'b!slowmode for heated channels',
+  'b!purge to tidy up',
+  'b!userinfo to see who\'s who',
+  'b!serverinfo for the numbers',
+  'b!avatar for a closer look',
+  'b!confess, anonymously of course',
+  'b!webhook for RSS feeds',
+  'b!schedule to post while you sleep',
+  'b!cooldown if things get spammy',
+  'b!8ball for life\'s big questions',
+  'b!ship to start some drama',
+  'b!roll 2d6 for luck',
+  'b!rps, I always play fair',
   // Bloo being Bloo
   'holding {guilds} servers together, mostly on purpose',
   'definitely didn\'t break anything today',
@@ -49,6 +80,38 @@ const STATUS_MESSAGES = [
   '99% stable, 1% chaos, as intended',
   'watching for raids like a nervous little blob',
   'no promises about tomorrow',
+  'reading the mod log so you don\'t have to',
+  'counting XP, one message at a time',
+  'polishing {guilds} welcome mats',
+  'guarding the ticket queue',
+  'pretending the last update went smoothly',
+  'squishing bugs, gently',
+  'sorting roles alphabetically, then giving up',
+  'refilling the snack drawer',
+  'one blob, {guilds} servers',
+  'listening for raid sirens',
+  'checking the starboard for gems',
+  'learning a new command, slowly',
+  'napping between commands',
+  'jiggling thoughtfully',
+  'drafting tomorrow\'s changelog',
+  'awake, mostly',
+  'keeping an eye on the word filter',
+  'tidying up after a busy chat',
+  'wobbling with purpose',
+  'hydrated and moderating',
+  'slightly sticky, fully online',
+  'not a bug, a feature',
+  'patching something, don\'t look',
+  'counting reactions on your poll',
+  'brb, rolling under the couch',
+  'saying hi to every new member',
+  'made of slime and good intentions',
+  'running on coffee I can\'t drink',
+  'probably fixing a typo',
+  'refreshing the RSS feeds',
+  'on duty 24/7, slime never sleeps',
+  'quietly judging your prefix',
 ];
 
 function startStatusCycle(client) {
@@ -67,7 +130,9 @@ function startStatusCycle(client) {
     } catch (err) {
       logger.warn('[READY] Status cycle setPresence failed:', err.message);
     }
-    const nextDelay = 30_000 + Math.random() * 30_000; // 30-60s, jittered
+    // Each change is a presence update over the gateway. Every 30-60s was
+    // about 90 an hour, around the clock, for a line few people read.
+    const nextDelay = 5 * 60_000 + Math.random() * 5 * 60_000; // 5-10 min, jittered
     setTimeout(tick, nextDelay);
   };
   tick();
@@ -136,16 +201,24 @@ export default {
     await startPoller(client, '../../handlers/reminderPoller.js',    'startReminderPoller');
     await startPoller(client, '../../handlers/ticketSystem/deletionPoller.js', 'startTicketDeletionPoller', client);
     await startPoller(client, '../../handlers/scheduleSystem.js',    'initSchedule');
+    await startPoller(client, '../../handlers/safeWord.js',          'startSafewordPoller');
     await startPoller(client, '../../handlers/digestJob.js',         'startDigestJob');
     await startPoller(client, '../../handlers/fluxerStatusMonitor.js', 'startFluxerStatusMonitor');
     await startPoller(client, '../../handlers/statusPoller.js',        'startStatusPoller');
     await startPoller(client, '../../handlers/statusAnnouncer.js',     'startStatusAnnouncer');
     await startPoller(client, '../../handlers/fluxerListReporter.js', 'startFluxerListReporter', client);
     await startPoller(client, '../../handlers/votes.js',              'startVotePoller');
+    await startPoller(client, '../../handlers/contributors.js',       'startContributorRoleSync');
+    await startPoller(client, '../../handlers/teamRoles.js',          'startTeamRoleSync');
     await startPoller(client, '../../handlers/retiredFeatures.js',    'cleanupRetiredFeatures');
+    await startPoller(client, '../../handlers/staleGuilds.js',        'startStaleGuildCheck', client);
     await startPoller(client, '../../handlers/serverInsights.js',     'startInsights');
+    await startPoller(client, '../../handlers/ticketSystem/index.js', 'startTicketTitleSync');
+    await startPoller(client, '../../handlers/ticketSystem/index.js', 'startTicketTargetSweep');
+    await startPoller(client, '../../handlers/xpSystem.js',          'startRewardRoleRepair');
     await startPoller(client, '../../handlers/antiRaid/index.js',    'restoreVerifyPanels', client);
     await startPoller(client, '../../handlers/antiRaid/index.js',    'startPanelRepostPoller', client);
+    await startPoller(client, '../../handlers/antiRaid/resendQueue.js', 'startVerifyResendPoller', client);
     // ECONOMY_ENABLED=false: skip every economy background timer too, not
     // just command loading (handlers/commandLoader.js), so a disabled
     // deployment runs zero economy-related work at all.
@@ -157,6 +230,10 @@ export default {
       await startPoller(client, '../../handlers/economy/reputation/decayJob.js', 'startRepDecayJob');
       await startPoller(client, '../../handlers/economy/reputation/decayJob.js', 'startOrgRepJob');
       await startPoller(client, '../../handlers/economy/expedition/poller.js', 'startExpeditionPoller');
+      await startPoller(client, '../../handlers/economy/heist/poller.js', 'startHeistPoller');
+      await startPoller(client, '../../handlers/economy/vault/poller.js', 'startVaultPoller');
+      await startPoller(client, '../../handlers/economy/progress/reminders.js', 'startStreakReminderPoller');
+      await startPoller(client, '../../handlers/economy/progress/champions.js', 'startChampionJob');
       await startPoller(client, '../../handlers/economy/betaTest.js', 'startBetaMonitor'); // ECONOMY-BETA: remove at launch
     }
 
@@ -195,6 +272,11 @@ async function seedGuilds(client) {
     `);
   } catch { /* already exists */ }
 
+  // Owners already saved are skipped. This used to ask Fluxer about every
+  // server on every start, a burst that helped get the server's IP rate
+  // limited. Transfers are saved live by guildUpdate.js, and the member count
+  // sweep (memberCountSync.js) refreshes owners from the same request.
+  const knownOwners = new Set(db.prepare(`SELECT guild_id FROM staff_guild_owners`).all().map(r => r.guild_id));
   const needsOwnerFetch = [];
   for (const [guildId, guild] of guilds) {
     insertSettings.run(guildId, process.env.PREFIX ?? 'b!');
@@ -204,7 +286,7 @@ async function seedGuilds(client) {
     if (ownerId) {
       insertOwner.run(guildId, ownerId);
       seeded++;
-    } else {
+    } else if (!knownOwners.has(guildId)) {
       needsOwnerFetch.push(guildId);
     }
   }
@@ -239,7 +321,17 @@ async function seedGuilds(client) {
 
 // ─── Safe dynamic poller starter ─────────────────────────────────────────────
 // If the handler file doesn't exist yet, silently skips, allows incremental build.
+// Jobs that belong to the hosted Bloo itself, skipped on a copy the instance
+// host runs for another Fluxer instance. The heartbeat would make the live
+// watchdog think the live bot is fine; the status jobs would send this
+// instance's token to Fluxer's own API.
+const OFFICIAL_ONLY = new Set([
+  'startHeartbeat', 'startFluxerStatusMonitor', 'startStatusPoller', 'startStatusAnnouncer',
+  'startFluxerListReporter', 'startVotePoller', 'startContributorRoleSync',
+]);
+
 async function startPoller(client, modulePath, exportName, ...args) {
+  if (isHostedCopy() && OFFICIAL_ONLY.has(exportName)) return;
   try {
     const mod = await import(modulePath);
     const fn  = mod[exportName];

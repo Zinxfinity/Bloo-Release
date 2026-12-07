@@ -172,3 +172,23 @@ export function canonicalEmoji(raw) { return emojiKey(raw); }
 export function clearReactionRoles(guildId, messageId) { return removeAllForMessage(guildId, messageId); }
 export function getMappings(guildId, messageId)        { return listForMessage(guildId, messageId); }
 export function getAllForGuild(guildId)                 { return listForGuild(guildId); }
+
+// ─── Keep reactions ───────────────────────────────────────────────────────────
+// Off (default): Bloo clears the member's reaction after every pick, and
+// reacting again is how a role comes off. On: the reaction stays as a visible
+// marker of the role, and removing it takes the role off. Covers simple
+// reaction roles and role menus. Per server, b!rr keep or the dashboard.
+try { db.exec('ALTER TABLE guild_settings ADD COLUMN rr_keep_reactions INTEGER NOT NULL DEFAULT 0'); } catch { /* already there */ }
+const keepGet = db.prepare('SELECT rr_keep_reactions FROM guild_settings WHERE guild_id = ?');
+const keepSet = db.prepare('UPDATE guild_settings SET rr_keep_reactions = ?, updated_at = unixepoch() WHERE guild_id = ?');
+const keepEnsure = db.prepare('INSERT OR IGNORE INTO guild_settings (guild_id, prefix, updated_at) VALUES (?, ?, unixepoch())');
+
+export function getKeepReactions(guildId) {
+  return !!keepGet.get(guildId)?.rr_keep_reactions;
+}
+
+export function setKeepReactions(guildId, on) {
+  keepEnsure.run(guildId, process.env.PREFIX ?? 'b!');
+  keepSet.run(on ? 1 : 0, guildId);
+  return getKeepReactions(guildId);
+}

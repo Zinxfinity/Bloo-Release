@@ -55,6 +55,10 @@ import db from '../db.js';
     `ALTER TABLE custom_commands ADD COLUMN created_by TEXT NOT NULL DEFAULT 'unknown'`,
   ]) { try { db.exec(col); } catch { /* already exists */ } }
 }
+// Random tags (2026-11-25, suggested by Evlon#8410): the response is a list,
+// one entry per line, and each use posts one at random. Image links show as
+// a picture, loaded from wherever they're hosted, so Bloo stores no files.
+try { db.exec('ALTER TABLE custom_commands ADD COLUMN random INTEGER NOT NULL DEFAULT 0'); } catch { /* already exists */ }
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS custom_commands (
@@ -107,10 +111,60 @@ export function renameTag(guildId, oldName, newName) {
 // Aliases for the tag command which uses different function names.
 export function addTag(guildId, name, response, creatorId) {
   db.prepare(`
-    INSERT INTO custom_commands (guild_id, trigger, response, embed, created_by)
-    VALUES (?, ?, ?, 0, ?)
-    ON CONFLICT(guild_id, trigger) DO UPDATE SET response = excluded.response, created_by = excluded.created_by
+    INSERT INTO custom_commands (guild_id, trigger, response, embed, created_by, random)
+    VALUES (?, ?, ?, 0, ?, 0)
+    ON CONFLICT(guild_id, trigger) DO UPDATE SET response = excluded.response, created_by = excluded.created_by, random = 0
   `).run(guildId, name.toLowerCase(), response, creatorId ?? 'unknown');
+}
+
+// ─── Random tags ──────────────────────────────────────────────────────────────
+export const RANDOM_MAX_LINES = 25;
+export const RANDOM_MAX_LINE = 500;
+export class TagError extends Error {}
+
+// The entries of a random tag from what was typed: one per line, or, when
+// it's all on one line and every word is a link, one per link.
+export function parseRandomLines(text) {
+  let lines = String(text ?? '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  if (lines.length === 1) {
+    const words = lines[0].split(/\s+/);
+    if (words.length > 1 && words.every(w => /^https?:\/\//i.test(w))) lines = words;
+  }
+  if (!lines.length) throw new TagError('Give at least one entry: a link or a line of text.');
+  if (lines.length > RANDOM_MAX_LINES) throw new TagError(`A random tag can hold up to ${RANDOM_MAX_LINES} entries; that's ${lines.length}.`);
+  const long = lines.findIndex(l => l.length > RANDOM_MAX_LINE);
+  if (long >= 0) throw new TagError(`Entry ${long + 1} is longer than ${RANDOM_MAX_LINE} characters.`);
+  return lines;
+}
+
+export function addRandomTag(guildId, name, lines, creatorId) {
+  db.prepare(`
+    INSERT INTO custom_commands (guild_id, trigger, response, embed, created_by, random)
+    VALUES (?, ?, ?, 0, ?, 1)
+    ON CONFLICT(guild_id, trigger) DO UPDATE SET response = excluded.response, created_by = excluded.created_by, random = 1
+  `).run(guildId, name.toLowerCase(), lines.join('\n'), creatorId ?? 'unknown');
+}
+
+// An https link to a picture (by its file ending), shown as an image.
+export const isImageLink = s => /^https:\/\/\S+\.(png|jpe?g|gif|webp)(\?\S*)?$/i.test(String(s ?? '').trim());
+
+// The message for one use of a tag: random tags pick an entry, image links
+// become a picture in an embed, everything else is text with the
+// placeholders filled in. Mentions only ever reach users.
+export function tagPayload(tag, { userId, username, channelId } = {}) {
+  let text = tag.response;
+  if (tag.random) {
+    const lines = String(tag.response).split('\n').filter(l => l.trim());
+    text = lines[Math.floor(Math.random() * lines.length)] ?? '';
+    if (isImageLink(text)) return { embeds: [{ image: { url: text.trim() }, color: 0x4ade80 }], allowedMentions: { parse: [] } };
+  }
+  text = text
+    .replace(/{user}/g, userId ? `<@${userId}>` : '')
+    .replace(/{username}/g, username ?? '')
+    .replace(/{server}/g, 'this server')
+    .replace(/{channel}/g, channelId ? `<#${channelId}>` : '');
+  if (tag.embed) return { embeds: [{ description: text, color: 0x4ade80 }], allowedMentions: { parse: ['users'] } };
+  return { content: text, allowedMentions: { parse: ['users'] } };
 }
 
 export function removeTag(guildId, name) {

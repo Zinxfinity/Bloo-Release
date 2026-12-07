@@ -5,7 +5,7 @@
 import { EmbedBuilder }       from '@fluxerjs/core';
 import { Embed, COLORS }      from '../../config/embeds.js';
 import { isRealOwner, isBotOwner, getMemberPermissionBitsLive } from '../../handlers/staffSystem.js';
-import { resolveAccess }      from '../../handlers/commandPermissions.js';
+import { resolveAccess, requirementPhrase } from '../../handlers/commandPermissions.js';
 import { logAction }          from '../../handlers/modLog.js';
 import { canActOnLive, botCanActOnLive, Permissions } from '../../config/guildPermissions.js';
 import {
@@ -63,9 +63,11 @@ async function postApprovalEmbed(client, guildId, approvalId, cfg, targetTag, ex
   } catch {}
 }
 
-async function executeBan(client, guildId, targetId, executorId, reason, deleteDays = 1) {
+// caseAction: 'hardban' files b!ban hard under its own case type, so a
+// Hardban setting in b!modlog action (channel, colour, layout) applies.
+async function executeBan(client, guildId, targetId, executorId, reason, deleteDays = 1, caseAction = 'ban') {
   await performBanAction(client.rest, guildId, targetId, reason, 'ban', deleteDays);
-  await logAction({ client, guildId, action: 'Member Banned', targetId, executorId, reason }).catch(() => {});
+  await logAction({ client, guildId, action: caseAction, targetId, executorId, reason }).catch(() => {});
   const guildName = client.guilds?.cache?.get(guildId)?.name ?? guildId;
   syncBanAcrossGroup(client, guildId, targetId, reason, guildName).catch(() => {});
 }
@@ -106,7 +108,7 @@ async function banOrQueue(client, message, guildId, executorId, targetId, reason
 // approval unless Ban Members), same rank check when the target is still a
 // member, works on anyone who already left. Hard ban only differs in keeping
 // the person's messages (deleteDays 0).
-async function standardBan(client, message, args, guildId, executorId, { deleteDays = 1 } = {}) {
+async function standardBan(client, message, args, guildId, executorId, { deleteDays = 1, caseAction = 'ban' } = {}) {
   const executorIsOwner = isBotOwner(executorId) || await isRealOwner(guildId, executorId);
   if (isLockedOut(guildId, executorId)) {
     const l = getLockout(guildId, executorId);
@@ -137,7 +139,7 @@ async function standardBan(client, message, args, guildId, executorId, { deleteD
   }
 
   try {
-    await executeBan(client, guildId, targetId, executorId, reason, deleteDays);
+    await executeBan(client, guildId, targetId, executorId, reason, deleteDays, caseAction);
   } catch (err) {
     if (isPermissionError(err)) await notifyOwnerPermError(client, guildId, 'ban', `Could not ban <@${targetId}>: ${err.message}`);
     return message.reply({ embeds: [Embed.danger('Ban failed. Check permissions and role position.').toJSON()] });
@@ -158,7 +160,7 @@ async function softBan(client, message, args, guildId, executorId) {
   // dispatch itself is gated on, sharing it meant a guild loosening plain
   // !ban silently loosened every subcommand below identically.
   if (!await resolveAccess(client, guildId, executorId, 'softban', Permissions.KICK_MEMBERS)) {
-    return message.reply({ embeds: [Embed.denied('Kick Members or higher required.').toJSON()] });
+    return message.reply({ embeds: [Embed.denied(`You need ${requirementPhrase(guildId, 'softban', Permissions.KICK_MEMBERS)} for this.`).toJSON()] });
   }
   const executorIsOwner = isBotOwner(executorId) || await isRealOwner(guildId, executorId);
   const targetId = parseId(args[0]);
@@ -188,9 +190,9 @@ async function softBan(client, message, args, guildId, executorId) {
 async function hardBan(client, message, args, guildId, executorId) {
   // Kept as its own permission key so servers can still set it separately.
   if (!await resolveAccess(client, guildId, executorId, 'hardban', Permissions.KICK_MEMBERS)) {
-    return message.reply({ embeds: [Embed.denied('Kick Members or higher required.').toJSON()] });
+    return message.reply({ embeds: [Embed.denied(`You need ${requirementPhrase(guildId, 'hardban', Permissions.KICK_MEMBERS)} for this.`).toJSON()] });
   }
-  return standardBan(client, message, args, guildId, executorId, { deleteDays: 0 });
+  return standardBan(client, message, args, guildId, executorId, { deleteDays: 0, caseAction: 'hardban' });
 }
 
 async function massBan(client, message, args, guildId, executorId) {
@@ -237,7 +239,7 @@ async function massBan(client, message, args, guildId, executorId) {
 
 async function banConfig(client, message, args, guildId, executorId) {
   if (!await resolveAccess(client, guildId, executorId, 'banconfig', Permissions.BAN_MEMBERS)) {
-    return message.reply({ embeds: [Embed.denied('Ban Members or higher required.').toJSON()] });
+    return message.reply({ embeds: [Embed.denied(`You need ${requirementPhrase(guildId, 'banconfig', Permissions.BAN_MEMBERS)} for this.`).toJSON()] });
   }
   const cfg = getBanConfig(guildId);
   const sub = args[0]?.toLowerCase();
@@ -299,7 +301,7 @@ async function banConfig(client, message, args, guildId, executorId) {
 
 async function banOverride(client, message, args, guildId, executorId) {
   if (!await resolveAccess(client, guildId, executorId, 'banoverride', Permissions.BAN_MEMBERS)) {
-    return message.reply({ embeds: [Embed.denied('Ban Members or higher required.').toJSON()] });
+    return message.reply({ embeds: [Embed.denied(`You need ${requirementPhrase(guildId, 'banoverride', Permissions.BAN_MEMBERS)} for this.`).toJSON()] });
   }
   const targetId = parseId(args[0]);
   if (!targetId) {
@@ -316,7 +318,7 @@ async function banOverride(client, message, args, guildId, executorId) {
 
 async function banUnlock(client, message, args, guildId, executorId) {
   if (!await resolveAccess(client, guildId, executorId, 'banunlock', Permissions.BAN_MEMBERS)) {
-    return message.reply({ embeds: [Embed.denied('Ban Members or higher required.').toJSON()] });
+    return message.reply({ embeds: [Embed.denied(`You need ${requirementPhrase(guildId, 'banunlock', Permissions.BAN_MEMBERS)} for this.`).toJSON()] });
   }
   const targetId = parseId(args[0]);
   if (!targetId) {
@@ -333,7 +335,7 @@ async function banUnlock(client, message, args, guildId, executorId) {
 
 async function banPending(client, message, args, guildId, executorId) {
   if (!await resolveAccess(client, guildId, executorId, 'banpending', Permissions.KICK_MEMBERS)) {
-    return message.reply({ embeds: [Embed.denied('Kick Members or higher required.').toJSON()] });
+    return message.reply({ embeds: [Embed.denied(`You need ${requirementPhrase(guildId, 'banpending', Permissions.KICK_MEMBERS)} for this.`).toJSON()] });
   }
   const pending = listPendingApprovals(guildId);
   if (!pending.length) return message.reply({ embeds: [Embed.info('No pending ban approvals.').toJSON()] });
@@ -375,7 +377,14 @@ export default {
   name: 'ban',
   aliases: ['b'],
   description: 'Ban a member. Also soft and hard bans, mass bans, ban limits and the ban approval queue.',
-  usage: '{prefix}ban <@user|id|sub> [args]',
+  example: '{prefix}ban @Sam Spamming invites\n{prefix}ban 1234567890123456789 Raid account\n{prefix}ban soft @Sam Clearing their spam\n{prefix}ban hard @Sam Ban evasion\n{prefix}ban mass 1234567890123456789 1234567890123456780 Raid accounts\n{prefix}ban config approval on\n{prefix}ban config limit 3 24\n{prefix}ban pending\n{prefix}ban approve 4',
+  usage: '{prefix}ban <@user|id> [reason]\n' +
+         '{prefix}ban soft <@user|id> [reason]  (clears their last 7 days of messages; they can rejoin)\n' +
+         '{prefix}ban hard <@user|id> [reason]  (ban without deleting messages)\n' +
+         '{prefix}ban mass <id> <id> ... [reason]  (Server Owner)\n' +
+         '{prefix}ban pending · {prefix}ban approve <id> · {prefix}ban deny <id>\n' +
+         '{prefix}ban config [approval on|off | channel #channel|off | limit <n> [hours] | lockout <hours> | minperm <kick|ban|manage|admin> | log #channel|off]\n' +
+         '{prefix}ban override [@user [remove]] · {prefix}ban unlock @user',
   requiredPermission: Permissions.KICK_MEMBERS,
 
   cooldown: 3,

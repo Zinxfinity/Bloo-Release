@@ -49,6 +49,7 @@ export default {
   name: 'starboard',
   aliases: ['star', 'sb'],
   description: 'Repost popular messages to a starboard channel once they get enough reactions.',
+  example: '{prefix}starboard channel #starboard\n{prefix}starboard threshold 5\n{prefix}starboard emoji ⭐\n{prefix}starboard selfstar off\n{prefix}starboard status',
   usage: '{prefix}starboard <channel | threshold | emoji | on | off | selfstar | bots | category | status>',
   category: 'moderation',
 

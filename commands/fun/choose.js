@@ -17,6 +17,7 @@ export default {
   name: 'choose',
   aliases: ['pick', 'decide'],
   description: 'Can\'t decide? Give Bloo a few options and it picks one.',
+  example: '{prefix}choose pizza | tacos | sushi',
   usage: '{prefix}choose option1 | option2 | option3',
   category: 'fun',
 

@@ -1,11 +1,13 @@
 import { EmbedBuilder } from '@fluxerjs/core';
 import { COLORS } from '../../config/embeds.js';
 import { parseUserMention } from '@fluxerjs/core';
+import { avatarUrl as cdnAvatar } from '../../config/instance.js';
 
 export default {
   name: 'avatar',
   aliases: ['av', 'pfp'],
   description: 'Show a member\'s avatar.',
+  example: '{prefix}avatar\n{prefix}avatar @Sam',
   usage: '{prefix}avatar [@user|id]',
   requiredPermission: null,
 
@@ -20,7 +22,7 @@ export default {
     if (!user) return message.reply({ content: 'Could not resolve that user.' });
 
     const avatarUrl = user.avatar
-      ? `https://fluxerusercontent.com/avatars/${user.id}/${user.avatar}.png?size=512`
+      ? cdnAvatar(user.id, user.avatar, 'png', 512)
       : null;
 
     const embed = new EmbedBuilder()

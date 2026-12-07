@@ -23,8 +23,11 @@ import {
 
 export default {
   name: 'wordfilter',
-  aliases: ['wf', 'blacklist', 'wordblacklist'],
+  // Not 'blacklist': that's the bot owner's server blacklist command, and a
+  // real command name always wins, so the alias could never reach here.
+  aliases: ['wf', 'wordblacklist'],
   description: 'Block words and phrases in messages and member names.',
+  example: '{prefix}wordfilter add badword anotherword\n{prefix}wordfilter remove badword\n{prefix}wordfilter list\n{prefix}wordfilter set action warn\n{prefix}wordfilter set log #mod-logs\n{prefix}wordfilter config',
   usage: '{prefix}wordfilter <add|remove|list|clear|config|set> [args]',
   category: 'moderation',
 

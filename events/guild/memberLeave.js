@@ -1,4 +1,5 @@
 import { Events } from '@fluxerjs/core';
+import { bumpMemberCount } from '../../handlers/memberCountSync.js';
 
 let _sendGoodbye   = null;
 let _snapshotRoles = null;
@@ -17,6 +18,7 @@ export default {
     // when missing rather than throwing.
     const guildId = member.guild?.id ?? member.guildId;
     if (!guildId) return;
+    bumpMemberCount(guildId, -1);
 
     // ── Role persist snapshot (must happen before goodbye) ────────────────
     if (!_snapshotRoles) {
@@ -31,6 +33,18 @@ export default {
       _recordLeave = mod?.recordLeave ?? (() => {});
     }
     try { _recordLeave(guildId, member.user?.id ?? member.id); } catch { /* non-fatal */ }
+
+    // ── Waiting for the welcome role: never welcomed after leaving ────────
+    try {
+      const { forgetPendingWelcome } = await import('../../handlers/welcomeSystem.js');
+      forgetPendingWelcome(guildId, member.user?.id ?? member.id);
+    } catch { /* non-fatal */ }
+
+    // ── API token: goes the moment they leave ────────────────────────────
+    try {
+      const { revokeToken } = await import('../../handlers/apiTokens.js');
+      revokeToken(guildId, member.user?.id ?? member.id);
+    } catch { /* non-fatal */ }
 
     // ── Goodbye message ───────────────────────────────────────────────────
     if (!_sendGoodbye) {

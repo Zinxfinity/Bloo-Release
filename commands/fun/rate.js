@@ -49,6 +49,7 @@ export default {
   name: 'rate',
   aliases: ['ratethis', 'howgood'],
   description: 'Bloo rates anything you give it out of 10.',
+  example: '{prefix}rate pineapple on pizza',
   usage: '{prefix}rate <anything>',
   category: 'fun',
 

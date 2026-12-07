@@ -9,21 +9,23 @@ import { Embed } from '../../../config/embeds.js';
 import { resolveAccess } from '../../../handlers/commandPermissions.js';
 import { Permissions } from '../../../config/guildPermissions.js';
 import {
-  getTicketByChannel, getTicketOptions, normalizeKeyword, recategorizeTicket,
+  getTicketOptions, normalizeKeyword, recategorizeTicket,
 } from '../../../handlers/ticketSystem/index.js';
+import { ticketFromArgs } from './name.js';
 
 function categorySlugFromCaseId(caseId) {
   const match = String(caseId ?? '').match(/^Ticket-([A-Za-z0-9]+)-\d+$/);
   return match ? match[1].toLowerCase() : null;
 }
 
-export async function handleType({ message, client, guildId, prefix, rest }) {
+export async function handleType({ message, client, guildId, prefix, rest: args }) {
   const PREFIX = prefix ?? process.env.PREFIX ?? 'b!';
-  const channelId = message.channelId;
 
-  const ticket = getTicketByChannel(channelId);
-  if (!ticket || ticket.guild_id !== guildId || ticket.status !== 'open') {
-    await message.reply({ embeds: [Embed.warning('This only works inside an open ticket channel.').toJSON()] }).catch(() => {});
+  // Inside the ticket, or by case ID from anywhere (closed tickets too: then
+  // only the record changes, there's no channel to move).
+  const { ticket, words: rest } = ticketFromArgs(guildId, message.channelId, args);
+  if (!ticket || !['open', 'closed'].includes(ticket.status)) {
+    await message.reply({ embeds: [Embed.warning(`Use this inside a ticket, or give its case ID first: \`${PREFIX}ticket type support-0068 partner\`.`).toJSON()] }).catch(() => {});
     return;
   }
 
@@ -65,13 +67,20 @@ export async function handleType({ message, client, guildId, prefix, rest }) {
   }
 
   const result = await recategorizeTicket(client, guildId, ticket, matchedOption);
+  if (result.reason === 'already-has-type') {
+    const where = result.existing?.channel_id ? ` <#${result.existing.channel_id}>` : '';
+    await message.reply({ embeds: [Embed.warning(
+      `This member already has an open ${matchedOption.label} ticket${where}, and they can only have one of each type. Close that one first, or keep talking there.`
+    ).toJSON()] }).catch(() => {});
+    return;
+  }
   if (!result.ok) {
     await message.reply({ embeds: [Embed.danger('Could not recategorize this ticket.').toJSON()] }).catch(() => {});
     return;
   }
 
   await message.reply({ embeds: [Embed.success(
-    `Case \`${result.newCaseId}\` (was \`${result.oldCaseId}\`).`,
+    `Case \`${result.newCaseId}\` (was \`${result.oldCaseId}\`).${result.recordOnly ? ' The ticket is closed, so only its record changed.' : ''}`,
     `🔀 Recategorized to ${matchedOption.label}`
   ).toJSON()] }).catch(() => {});
 }

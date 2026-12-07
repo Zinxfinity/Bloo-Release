@@ -49,7 +49,7 @@ export async function sendWebVerify(client, member, guildId, userId, config) {
     dmError = err;
   }
 
-  if (dmSent) return;
+  if (dmSent) return 'dm';
 
   if (config.verify_channel_id) {
     try {
@@ -60,10 +60,13 @@ export async function sendWebVerify(client, member, guildId, userId, config) {
         },
       });
       logger.warn(`[ANTIRAID] DM web verify link failed for ${userId} in ${guildId} (${dmError?.message ?? 'unknown error'}), posted channel fallback instead`);
+      return 'channel';
     } catch (err) {
       logger.warn(`[ANTIRAID] DM web verify link failed for ${userId} in ${guildId} (${dmError?.message ?? 'unknown error'}), AND channel fallback also failed: ${err.message}`);
+      return 'none';
     }
   } else {
     logger.warn(`[ANTIRAID] DM web verify link failed for ${userId} in ${guildId} (${dmError?.message ?? 'unknown error'}) and no verify channel set, member has no way to verify`);
+    return 'none';
   }
 }

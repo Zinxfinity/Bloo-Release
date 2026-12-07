@@ -22,8 +22,9 @@ function parseRoleId(arg) {
 
 export default {
   name: 'stripranks',
-  aliases: ['striproles', 'nuke', 'clearroles'],
+  aliases: ['striproles', 'clearroles'], // not "nuke": b!purge nuke wipes a channel
   description: 'Remove every role from a member. Add --keep @role to keep some.',
+  example: '{prefix}stripranks @Sam Compromised account\n{prefix}stripranks @Sam --keep @Members Stepping down from staff',
   usage: '{prefix}stripranks @user [--keep @role...] [reason]',
   category: 'moderation',
 

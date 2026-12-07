@@ -29,6 +29,7 @@ export default {
   name: 'roll',
   aliases: ['dice', 'r'],
   description: 'Roll dice, like 2d6 (two six-sided dice) or d20.',
+  example: '{prefix}roll\n{prefix}roll 2d6\n{prefix}roll 1d20',
   usage: '{prefix}roll [NdN]',
   category: 'general',
 

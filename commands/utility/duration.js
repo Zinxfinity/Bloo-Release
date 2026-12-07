@@ -55,6 +55,7 @@ export default {
   name: 'duration',
   aliases: ['timers', 'active'],
   description: 'See active temp bans and reminders, and how long each has left.',
+  example: '{prefix}duration\n{prefix}duration bans\n{prefix}duration @Sam',
   usage: '{prefix}duration [me | bans | @user]',
   category: 'utility',
 

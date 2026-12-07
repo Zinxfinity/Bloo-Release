@@ -15,6 +15,7 @@ export default {
   name: 'coinflip',
   aliases: ['flip', 'coin'],
   description: 'Flip a coin. Optionally guess heads or tails.',
+  example: '{prefix}coinflip\n{prefix}coinflip heads',
   usage: '{prefix}coinflip [heads|tails]',
   category: 'fun',
 

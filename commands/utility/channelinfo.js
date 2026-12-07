@@ -38,6 +38,7 @@ export default {
   name: 'channelinfo',
   aliases: ['channel', 'cinfo'],
   description: 'Show details about a channel: type, topic, slowmode, and more.',
+  example: '{prefix}channelinfo\n{prefix}channelinfo #general',
   usage: '{prefix}channelinfo [#channel]',
   category: 'utility',
 
@@ -70,6 +71,7 @@ export default {
     let channel;
     try {
       channel = await client.channels.fetch(channelId);
+      if (!channel) throw new Error('not found');
     } catch {
       await message.reply({ embeds: [Embed.danger('Channel Not Found').setDescription(`Could not resolve <#${channelId}>.`).toJSON()] }).catch(() => {});
       return;

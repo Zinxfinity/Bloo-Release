@@ -1,6 +1,8 @@
 import db from '../db.js';
-import logger from '../utils/logger.js';
-import { handle as guardHandle, clear as guardClear } from './permissionGuard.js';
+import { messageLink } from '../config/instance.js';
+import { postLog } from './logging/send.js';
+import { kindOn, includeBots } from './logging/settings.js';
+import { findAudit, AUDIT } from './logging/audit.js';
 
 // ─── Schema ───────────────────────────────────────────────────────────────────
 db.exec(`
@@ -23,11 +25,12 @@ db.exec(`
 for (const col of [
   `ALTER TABLE message_log_config ADD COLUMN log_sent    INTEGER NOT NULL DEFAULT 0`,
   `ALTER TABLE message_log_config ADD COLUMN log_bot     INTEGER NOT NULL DEFAULT 0`,
-  // 'detailed' (default) or 'minimal'; see formatEntry() below.
+  // 'detailed' (default), 'minimal' or 'embed'; drawn by handlers/logging/render.js.
   `ALTER TABLE message_log_config ADD COLUMN log_style   TEXT NOT NULL DEFAULT 'detailed'`,
 ]) { try { db.exec(col); } catch { /* already exists */ } }
 
-export const LOG_STYLES = ['detailed', 'minimal'];
+// 'embed' added 2026-11-24 (Aplyet's request): a card like Fluxy's logs.
+export const LOG_STYLES = ['detailed', 'minimal', 'embed'];
 
 const stmts = {
   get:    db.prepare(`SELECT * FROM message_log_config WHERE guild_id = ?`),
@@ -40,15 +43,6 @@ const stmts = {
     SELECT 1 FROM message_log_ignored WHERE guild_id = ? AND channel_id = ?
   `),
 };
-
-// Simple in-memory send queue per channel to avoid rate limits
-const queues = new Map();
-function queueLog(channelId, fn) {
-  const prev = queues.get(channelId) ?? Promise.resolve();
-  const next  = prev.then(fn).catch(() => {});
-  queues.set(channelId, next);
-  next.finally(() => { if (queues.get(channelId) === next) queues.delete(channelId); });
-}
 
 function getConfig(guildId) {
   stmts.ensure.run(guildId);
@@ -92,35 +86,6 @@ export async function describeUser(client, guildId, userId, known = null) {
   return { id: userId, tag: userTag(user) ?? 'Unknown user' };
 }
 
-// Detailed adds a mention (no ping: every log post sends allowed_mentions
-// none), which shows their current name and opens their profile in one click.
-export const who = (u, style = 'detailed') => !u.id
-  ? u.tag
-  : `${style === 'minimal' ? '' : `<@${u.id}> `}${u.tag} (\`${u.id}\`)`;
-
-const oneLine = (s, n) => {
-  const t = String(s ?? '').replace(/\s+/g, ' ').trim();
-  return t.length > n ? `${t.slice(0, n - 1)}…` : t;
-};
-const quote = s => String(s).split('\n').map(l => `> ${l}`).join('\n');
-
-// One message-log entry in the server's chosen style. Plain text either way,
-// so Fluxer's search still finds names, IDs and message content.
-//   detailed: a heading line, the person on their own line, the content quoted
-//   minimal:  everything on one line, content shortened
-export function formatEntry(style, { icon, title, channelId, user, body = null, before = null, after = null }) {
-  const now = Math.floor(Date.now() / 1000);
-  if (style === 'minimal') {
-    const where = channelId ? ` in <#${channelId}>` : '';
-    const text = before != null ? `: ${oneLine(before, 150)} → ${oneLine(after, 150)}` : body != null ? `: ${oneLine(body, 300)}` : '';
-    return `${icon} ${who(user, 'minimal')}${where}${text}`;
-  }
-  const lines = [`${icon} **${title}**${channelId ? ` in <#${channelId}>` : ''}, <t:${now}:F>`, `**User:** ${who(user)}`];
-  if (before != null) lines.push('**Before:**', quote(before), '**After:**', quote(after));
-  else if (body != null) lines.push(quote(body));
-  return lines.join('\n');
-}
-
 export function setMsgLogStyle(guildId, style) {
   if (!LOG_STYLES.includes(style)) throw new Error(`Log style must be one of: ${LOG_STYLES.join(', ')}.`);
   stmts.ensure.run(guildId);
@@ -136,37 +101,55 @@ export function getMessageLogConfig(guildId) {
   return getConfig(guildId);
 }
 
+// ─── Message logs (posted through handlers/logging) ──────────────────────────
+// Since 2026-11-24 every log goes through handlers/logging/send.js, which
+// picks the channel (or forum post) and draws the server's style, including
+// the new embed. Aplyet's requests for these entries:
+//   - the nickname they had at the time, beside their name,
+//   - a link to the message (edits) and its ID, instead of the user ID in
+//     brackets (the mention already carries it; the ID is in the small print),
+//   - when a deleted message was sent as well as when it was deleted, and
+//     who deleted it when it was a moderator (Fluxer's audit log only
+//     records deleting someone else's message, never your own).
+
+// Server nickname from the event or the gateway cache; no request to Fluxer.
+export function memberNick(client, guildId, userId, message = null) {
+  const fromEvent = message?.member?.nick ?? message?.member?.nickname;
+  if (fromEvent) return fromEvent;
+  try {
+    const m = client.guilds?.get?.(guildId)?.members?.get?.(userId) ?? client.guilds?.cache?.get?.(guildId)?.members?.cache?.get?.(userId);
+    return m?.nick ?? m?.nickname ?? null;
+  } catch { return null; }
+}
+
+// When a message was sent, from its ID (a snowflake holds its creation time).
+export const sentAt = id => { try { return Math.floor((Number(BigInt(id) >> 22n) + 1420070400000) / 1000); } catch { return null; } };
+
+const attachmentNames = m => {
+  const list = m?.attachments;
+  const arr = list ? (typeof list.values === 'function' ? [...list.values()] : Array.isArray(list) ? list : []) : [];
+  return arr.map(a => a?.filename ?? a?.name).filter(Boolean);
+};
+
 export async function logMessageSent(client, message) {
   const guildId   = message.guildId;
   const channelId = message.channelId;
   if (!guildId || !channelId) return;
+  if (!kindOn(guildId, 'sent')) return;
+  if (!includeBots(guildId) && message.author?.bot) return;
 
-  const config = getConfig(guildId);
-  if (!config?.enabled || !config.channel_id || !config.log_sent) return;
-  if (!config.log_bot && message.author?.bot) return;
-  if (isIgnored(guildId, channelId)) return;
-
-  const userId  = message.author?.id ?? message.authorId;
-  const user    = await describeUser(client, guildId, userId, message.author);
-  const content = message.content?.slice(0, 1800) || '*(no text content)*';
-
-  queueLog(config.channel_id, async () => {
-    try {
-      // Raw REST, not client.channels.fetch() + channel.send(): confirmed
-      // in production that pattern fails with "channel.send is not a
-      // function" for at least one channel type on v2.0.1's SDK.
-      await client.rest.post(`/channels/${config.channel_id}/messages`, {
-        body: {
-          content: formatEntry(config.log_style, { icon: '📨', title: 'Message sent', channelId, user, body: content }),
-          allowed_mentions: { parse: [] },
-        },
-      });
-      guardClear('MSGLOG', guildId);
-    } catch (err) {
-      guardHandle('MSGLOG', guildId, config.channel_id, err, () => setMsgLogChannel(guildId, null));
-      logger.warn(`[MSGLOG] Sent log failed in ${guildId}:`, err.message);
-    }
-  });
+  const userId = message.author?.id ?? message.authorId;
+  const u = await describeUser(client, guildId, userId, message.author);
+  const files = attachmentNames(message);
+  await postLog(client, guildId, 'sent', {
+    icon: '📨', title: 'Message sent', color: 'neutral', channelId, userLabel: 'Author',
+    user: { ...u, nick: memberNick(client, guildId, userId, message) },
+    body: { name: 'Content', value: message.content || '*(no text content)*' },
+    fields: files.length ? [{ name: 'Attachments', value: files.join(', ') }] : [],
+    link: messageLink(guildId, channelId, message.id),
+    ids: [['Message ID', message.id], ['User ID', userId]],
+    minimal: `sent: ${String(message.content ?? '').replace(/\s+/g, ' ').slice(0, 300)}`,
+  }, { where: channelId });
 }
 
 export async function logMessageDelete(client, message, guildIdOverride) {
@@ -177,63 +160,76 @@ export async function logMessageDelete(client, message, guildIdOverride) {
   const guildId   = guildIdOverride ?? message.guildId ?? message.channel?.guildId ?? null;
   const channelId = message.channelId;
   if (!guildId || !channelId) return;
-
-  const config = getConfig(guildId);
-  if (!config?.enabled || !config.channel_id || !config.log_deletes) return;
-  if (!config.log_bot && message.author?.bot) return;
+  if (!kindOn(guildId, 'deleted')) return;
+  if (!includeBots(guildId) && message.author?.bot) return;
   if (isIgnored(guildId, channelId)) return;
 
-  const userId  = message.authorId ?? message.author?.id;
-  const user    = await describeUser(client, guildId, userId, message.author);
-  const content = message.content?.slice(0, 1800) || '*(no content)*';
+  const userId = message.authorId ?? message.author?.id;
+  const u = await describeUser(client, guildId, userId, message.author);
+  // A moderator deleting someone else's message leaves an audit entry naming
+  // the author and the channel; it may arrive just after this event.
+  const audit = userId ? await findAudit(guildId, AUDIT.MessageDelete,
+    e => e.targetId === userId && (!e.options?.channel_id || e.options.channel_id === channelId)) : null;
+  const by = audit?.userId && audit.userId !== userId ? await describeUser(client, guildId, audit.userId) : null;
+  const sent = sentAt(message.id);
+  const files = attachmentNames(message);
+  const now = Math.floor(Date.now() / 1000);
+  await postLog(client, guildId, 'deleted', {
+    icon: '🗑️', title: 'Message deleted', color: 'delete', channelId, userLabel: 'Author',
+    user: { ...u, nick: memberNick(client, guildId, userId, message) },
+    body: { name: 'Content', value: message.content || (message.partial ? '*(Bloo hadn\'t seen this message, so its content is unknown)*' : '*(no text content)*') },
+    fields: [
+      ...(sent ? [{ name: 'Sent', value: `<t:${sent}:F> (<t:${sent}:R>)`, inline: true }] : []),
+      { name: 'Deleted', value: `<t:${now}:F>`, inline: true },
+      ...(files.length ? [{ name: 'Attachments', value: files.join(', ') }] : []),
+    ],
+    by, reason: audit?.reason ?? null,
+    ids: [['Message ID', message.id], ...(userId ? [['User ID', userId]] : [])],
+    minimal: `deleted: ${String(message.content ?? '').replace(/\s+/g, ' ').slice(0, 300)}`,
+  }, { where: channelId });
+}
 
-  queueLog(config.channel_id, async () => {
-    try {
-      await client.rest.post(`/channels/${config.channel_id}/messages`, {
-        body: {
-          content: formatEntry(config.log_style, { icon: '🗑️', title: 'Message deleted', channelId, user, body: content }),
-          allowed_mentions: { parse: [] },
-        },
-      });
-      guardClear('MSGLOG', guildId);
-    } catch (err) {
-      guardHandle('MSGLOG', guildId, config.channel_id, err, () => setMsgLogChannel(guildId, null));
-      logger.warn(`[MSGLOG] Delete log failed in ${guildId}:`, err.message);
-    }
-  });
+// A purge: one entry for the lot, not one per message.
+export async function logBulkDelete(client, guildId, channelId, ids, messages = []) {
+  if (!guildId || !channelId || !ids?.length) return;
+  if (!kindOn(guildId, 'deleted')) return;
+  if (isIgnored(guildId, channelId)) return;
+  const audit = await findAudit(guildId, AUDIT.MessageBulkDelete, e => !e.targetId || e.targetId === channelId);
+  const by = audit?.userId ? await describeUser(client, guildId, audit.userId) : null;
+  const seen = messages.filter(m => m?.content);
+  const lines = seen.slice(0, 25).map(m => `${m.author?.username ?? 'Someone'}: ${String(m.content).replace(/\s+/g, ' ').slice(0, 120)}`);
+  if (seen.length > 25) lines.push(`…and ${seen.length - 25} more Bloo had seen`);
+  await postLog(client, guildId, 'deleted', {
+    icon: '🧹', title: `${ids.length} messages deleted at once`, color: 'delete', channelId,
+    description: seen.length ? null : 'Bloo hadn\'t seen any of them, so their content is unknown.',
+    ...(lines.length ? { body: { name: `Content Bloo had seen (${seen.length} of ${ids.length})`, value: lines.join('\n') } } : {}),
+    by, reason: audit?.reason ?? null,
+    ids: [['Channel ID', channelId]],
+    minimal: `${ids.length} messages deleted at once`,
+  }, { where: channelId });
 }
 
 export async function logMessageEdit(client, oldMessage, newMessage, guildIdOverride) {
   const guildId   = guildIdOverride ?? newMessage.guildId;
   const channelId = newMessage.channelId;
   if (!guildId || !channelId) return;
-
-  const config = getConfig(guildId);
-  if (!config?.enabled || !config.channel_id || !config.log_edits) return;
-  if (!config.log_bot && newMessage.author?.bot) return;
+  if (!kindOn(guildId, 'edited')) return;
+  if (!includeBots(guildId) && newMessage.author?.bot) return;
   if (isIgnored(guildId, channelId)) return;
 
-  const userId  = newMessage.author?.id ?? newMessage.authorId;
-  const before  = oldMessage?.content?.slice(0, 900) ?? '*(not cached)*';
-  const after   = newMessage.content?.slice(0, 900) || '*(empty)*';
-
+  const userId = newMessage.author?.id ?? newMessage.authorId;
+  const before = oldMessage?.content ?? '*(Bloo hadn\'t seen the earlier version)*';
+  const after  = newMessage.content || '*(empty)*';
   if (before === after) return;
-  const user    = await describeUser(client, guildId, userId, newMessage.author);
-
-  queueLog(config.channel_id, async () => {
-    try {
-      await client.rest.post(`/channels/${config.channel_id}/messages`, {
-        body: {
-          content: formatEntry(config.log_style, { icon: '✏️', title: 'Message edited', channelId, user, before, after }),
-          allowed_mentions: { parse: [] },
-        },
-      });
-      guardClear('MSGLOG', guildId);
-    } catch (err) {
-      guardHandle('MSGLOG', guildId, config.channel_id, err, () => setMsgLogChannel(guildId, null));
-      logger.warn(`[MSGLOG] Edit log failed in ${guildId}:`, err.message);
-    }
-  });
+  const u = await describeUser(client, guildId, userId, newMessage.author);
+  await postLog(client, guildId, 'edited', {
+    icon: '✏️', title: 'Message edited', color: 'update', channelId, userLabel: 'Author',
+    user: { ...u, nick: memberNick(client, guildId, userId, newMessage) },
+    before, after,
+    link: messageLink(guildId, channelId, newMessage.id),
+    ids: [['Message ID', newMessage.id], ['User ID', userId]],
+    minimal: `edited: ${String(before).replace(/\s+/g, ' ').slice(0, 150)} → ${String(after).replace(/\s+/g, ' ').slice(0, 150)}`,
+  }, { where: channelId });
 }
 
 // ─── Aliases for modlog.js command ────────────────────────────────────────────

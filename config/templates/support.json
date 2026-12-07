@@ -1,0 +1,80 @@
+{
+  "bloo_settings": 1,
+  "exported_at": "2026-11-12T00:00:00.000Z",
+  "source": null,
+  "template": {
+    "id": "support",
+    "name": "Support server",
+    "description": "For a product or project with a help desk: a ticket panel, calm automod, a welcome that points to support, no levels, and message logs for staff."
+  },
+  "areas": {
+    "general": {
+      "modlog_channel_id": {
+        "$ref": "channel",
+        "name": "mod-log",
+        "type": 0
+      }
+    },
+    "automod": {
+      "enabled": 1,
+      "spam_threshold": 6,
+      "spam_window_s": 5,
+      "spam_action": "warn",
+      "caps_threshold": 80,
+      "caps_min_length": 15,
+      "caps_action": "warn",
+      "mention_threshold": 6,
+      "mention_action": "warn",
+      "emoji_threshold": 15,
+      "emoji_action": "warn",
+      "invite_action": "delete",
+      "log_channel_id": {
+        "$ref": "channel",
+        "name": "mod-log",
+        "type": 0
+      }
+    },
+    "welcome": {
+      "welcome_enabled": 1,
+      "welcome_channel_id": {
+        "$ref": "channel",
+        "name": "welcome",
+        "type": 0
+      },
+      "welcome_message": "Welcome {user}! If you need a hand, open a ticket in the support channel and the team will get back to you.",
+      "welcome_card": 0
+    },
+    "tickets": {
+      "title": "Need a hand?",
+      "description": "Open a ticket below and the support team will reply here, privately.",
+      "opener_can_close": 1,
+      "close_delay_seconds": 10
+    },
+    "xp": {
+      "enabled": 0
+    },
+    "msglog": {
+      "enabled": 1,
+      "channel_id": {
+        "$ref": "channel",
+        "name": "message-log",
+        "type": 0
+      },
+      "log_edits": 1,
+      "log_deletes": 1
+    },
+    "modlog": {
+      "log_joins": 1,
+      "log_leaves": 1,
+      "log_bans": 1,
+      "log_kicks": 1,
+      "log_mutes": 1,
+      "log_warns": 1,
+      "log_role_changes": 1,
+      "log_nick_changes": 1,
+      "log_msg_delete": 1,
+      "log_msg_edit": 1,
+      "log_style": "detailed"
+    }
+  }
+}

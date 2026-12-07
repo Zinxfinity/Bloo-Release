@@ -28,6 +28,7 @@ export default {
   name: 'rps',
   aliases: ['rockpaperscissors'],
   description: 'Play rock, paper, scissors against Bloo.',
+  example: '{prefix}rps rock',
   usage: '{prefix}rps <rock|paper|scissors>',
   category: 'fun',
 

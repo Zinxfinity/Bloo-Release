@@ -2,7 +2,12 @@ import { EmbedBuilder } from '@fluxerjs/core';
 import { Embed, COLORS } from '../../config/embeds.js';
 import { addFeed, removeFeed, listFeeds, setFeedEnabled, updateFeed, refreshFeedNow, getFeedAlert, setFeedAlert, clearFeedAlert } from '../../handlers/webhookPoller.js';
 import { Permissions } from '../../config/guildPermissions.js';
-import { isChannelInGuild } from '../../utils/channelGuard.js';
+import { getGuildChannel } from '../../utils/channelGuard.js';
+import { FEED_CHANNEL_TYPES, MESSAGE_CHANNEL_TYPES, forumTagsForFeed, feedTagIds, setFeedTags, setFeedCategoryMatch, MAX_POST_TAGS } from '../../handlers/webhookPoller.js';
+
+// Feeds post in text (0), announcement (5), forum (15) and media (16) channels; alerts need 0 or 5.
+const NOT_TEXT = "Feeds can post in text, announcement, forum and media channels, not voice channels, categories or links.";
+const NOT_MESSAGE = "Alerts need a text or announcement channel.";
 import { missingPermissions } from '../../utils/channelPermissions.js';
 
 const MAX_NAME = 80;
@@ -29,7 +34,8 @@ export default {
   name: 'webhook',
   aliases: ['feed', 'rss'],
   description: 'Post new items from RSS, YouTube and other feeds into a channel automatically.',
-  usage: '{prefix}webhook <add|edit|ping|check|alert|remove|list|enable|disable> [args]',
+  example: '{prefix}webhook add News https://blog.example.com/feed.xml #news 30\n{prefix}webhook list\n{prefix}webhook ping 3 @News\n{prefix}webhook tags 3 Updates, News\n{prefix}webhook check 3\n{prefix}webhook alert #mod-logs @Moderators',
+  usage: '{prefix}webhook <add|edit|ping|check|alert|remove|list|enable|disable> [args]\n{prefix}webhook tags <id> [tag, tag | off | match on|off]',
   requiredPermission: Permissions.BAN_MEMBERS,
 
   cooldown: 5,
@@ -67,7 +73,9 @@ export default {
       const roleArg = args[2];
       const roleId = roleArg ? (roleArg.match(/^<@&(\d+)>$/)?.[1] ?? (/^\d{15,25}$/.test(roleArg) ? roleArg : null)) : null;
       if (!channelId || (roleArg && !roleId)) return message.reply({ embeds: [Embed.warning(`Usage: \`${prefix}webhook alert #channel [@role]\` or \`${prefix}webhook alert off\``).toJSON()] });
-      if (!await isChannelInGuild(client, guildId, channelId)) return message.reply({ embeds: [Embed.danger('That channel is not in this server.').toJSON()] });
+      const alertCh = await getGuildChannel(client, guildId, channelId);
+      if (!alertCh) return message.reply({ embeds: [Embed.danger('That channel is not in this server.').toJSON()] });
+      if (!MESSAGE_CHANNEL_TYPES.has(alertCh.type)) return message.reply({ embeds: [Embed.danger(NOT_MESSAGE).toJSON()] });
       setFeedAlert(guildId, channelId, roleId);
       return message.reply({ embeds: [Embed.success(`When a feed pauses itself, Bloo will post in <#${channelId}>${roleId ? ` and ping <@&${roleId}>` : ''}, with the command to turn it back on.`).toJSON()] });
     }
@@ -98,8 +106,12 @@ export default {
       if (listFeeds(guildId).length >= 20) {
         return message.reply({ embeds: [Embed.warning('This server already has the maximum of 20 feeds. Remove one first.').toJSON()] });
       }
-      if (!await isChannelInGuild(client, guildId, channelId)) {
+      const addCh = await getGuildChannel(client, guildId, channelId);
+      if (!addCh) {
         return message.reply({ embeds: [Embed.danger('That channel is not in this server.').toJSON()] });
+      }
+      if (!FEED_CHANNEL_TYPES.has(addCh.type)) {
+        return message.reply({ embeds: [Embed.danger(NOT_TEXT).toJSON()] });
       }
       // Bloo needs to be able to post there, after the channel's own
       // overrides, not just server-wide (announcement channels usually
@@ -121,6 +133,55 @@ export default {
     //   b!webhook edit <id> name|url|channel|interval <value>
     //   b!webhook ping <id> @role|off
     //   b!webhook check <id>      check now instead of waiting for the interval
+    // b!webhook tags <id>                       list the forum's tags and what's set
+    // b!webhook tags <id> News, Patch Notes     tags on every post (up to 5, names or IDs)
+    // b!webhook tags <id> off                   no fixed tags
+    // b!webhook tags <id> match on|off          also add tags matching each item's categories
+    if (sub === 'tags') {
+      const id = parseInt(args[1], 10);
+      const feed = id ? listFeeds(guildId).find(f => f.id === id) : null;
+      if (!feed) return message.reply({ embeds: [Embed.warning(`Give a feed ID from \`${prefix}webhook list\`.`).toJSON()] });
+      const { isForum, tags } = await forumTagsForFeed(client, feed);
+      if (!isForum) return message.reply({ embeds: [Embed.warning(`Feed #${id} posts in <#${feed.channel_id}>, which isn't a forum or media channel, so it has no tags. Move it with \`${prefix}webhook edit ${id} channel #forum\`.`).toJSON()] });
+      const rest = args.slice(2).join(' ').trim();
+      const nameOf = tid => tags.find(t => t.id === tid)?.name ?? tid;
+
+      if (!rest) {
+        const set = feedTagIds(feed).filter(t => tags.some(x => x.id === t));
+        return message.reply({ embeds: [Embed.info(
+          `**Forum tags:** ${tags.length ? tags.map(t => `\`${t.name}\``).join(', ') : 'none yet (add some in the forum\'s settings)'}\n` +
+          `**On every post:** ${set.length ? set.map(t => `\`${nameOf(t)}\``).join(', ') : 'none'}\n` +
+          `**Match item categories:** ${feed.match_categories ? 'on' : 'off'}\n\n` +
+          `Set: \`${prefix}webhook tags ${id} News, Patch Notes\` · clear: \`${prefix}webhook tags ${id} off\` · categories: \`${prefix}webhook tags ${id} match on\``,
+          `Feed #${id} tags`).toJSON()] });
+      }
+
+      const matchArg = rest.match(/^match\s+(on|off)$/i);
+      if (matchArg) {
+        const on = matchArg[1].toLowerCase() === 'on';
+        setFeedCategoryMatch(guildId, id, on);
+        return message.reply({ embeds: [Embed.success(on
+          ? `**${feed.name}** now also adds any forum tag whose name matches one of the item's categories.`
+          : `**${feed.name}** no longer matches item categories to tags.`).toJSON()] });
+      }
+
+      if (rest.toLowerCase() === 'off') {
+        setFeedTags(guildId, id, []);
+        return message.reply({ embeds: [Embed.success(`**${feed.name}** no longer puts fixed tags on its posts.${feed.match_categories ? ' Category matching is still on.' : ''}`).toJSON()] });
+      }
+
+      const wanted = rest.split(',').map(w => w.trim()).filter(Boolean);
+      const picked = [], unknown = [];
+      for (const w of wanted) {
+        const t = tags.find(x => x.id === w || x.name.toLowerCase() === w.toLowerCase());
+        if (t) { if (!picked.includes(t.id)) picked.push(t.id); } else unknown.push(w);
+      }
+      if (unknown.length) return message.reply({ embeds: [Embed.warning(`This forum has no tag called ${unknown.map(u => `\`${u}\``).join(', ')}. Its tags: ${tags.map(t => `\`${t.name}\``).join(', ') || 'none'}.`).toJSON()] });
+      if (picked.length > MAX_POST_TAGS) return message.reply({ embeds: [Embed.warning(`A post can have up to ${MAX_POST_TAGS} tags.`).toJSON()] });
+      setFeedTags(guildId, id, picked);
+      return message.reply({ embeds: [Embed.success(`New posts from **${feed.name}** will be tagged ${picked.map(t => `\`${nameOf(t)}\``).join(', ')}.${feed.enabled ? '' : ` The feed is paused: \`${prefix}webhook enable ${id}\` to resume it.`}`).toJSON()] });
+    }
+
     if (sub === 'edit' || sub === 'ping' || sub === 'check') {
       const id = parseInt(args[1], 10);
       const feed = id ? listFeeds(guildId).find(f => f.id === id) : null;
@@ -159,7 +220,9 @@ export default {
       }
       if (field === 'channel') {
         const channelId = rest[0]?.replace(/\D/g, '');
-        if (!channelId || !await isChannelInGuild(client, guildId, channelId)) return message.reply({ embeds: [Embed.danger('Mention a channel in this server.').toJSON()] });
+        const editCh = channelId ? await getGuildChannel(client, guildId, channelId) : null;
+        if (!editCh) return message.reply({ embeds: [Embed.danger('Mention a channel in this server.').toJSON()] });
+        if (!FEED_CHANNEL_TYPES.has(editCh.type)) return message.reply({ embeds: [Embed.danger(NOT_TEXT).toJSON()] });
         const missing = await missingPermissions(p => client.rest.get(p), guildId, channelId, client.user?.id);
         if (missing?.length) return message.reply({ embeds: [Embed.warning(`I can't post in <#${channelId}> yet. I'm missing: **${missing.join('**, **')}**.`, 'Missing permissions').toJSON()] });
         updateFeed(guildId, id, { channelId });

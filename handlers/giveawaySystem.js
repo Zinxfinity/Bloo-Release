@@ -1,8 +1,10 @@
 import db from '../db.js';
 import logger from '../utils/logger.js';
+import { isGuildBlocked } from './guildBlacklist.js';
 import * as resilience from './resilience.js';
 import { EmbedBuilder } from '@fluxerjs/core';
 import { COLORS } from '../config/embeds.js';
+import { accountAgeDays } from '../utils/accountAge.js';
 
 // An older release tracked completion with a plain `ended` boolean instead
 // of the current `status` enum (scheduled/live/ended/cancelled). CREATE
@@ -161,6 +163,32 @@ const stmts = {
   addBlacklist:  db.prepare(`INSERT OR IGNORE INTO giveaway_blacklist VALUES (?, ?)`),
   removeBlacklist: db.prepare(`DELETE FROM giveaway_blacklist WHERE giveaway_id = ? AND user_id = ?`),
 
+  // The next round of a repeating giveaway: same settings, a new end.
+  repeatRound: db.prepare(`
+    INSERT INTO giveaways
+      (guild_id, channel_id, host_id, prize, winner_count, ends_at, status,
+       required_role_id, min_level, claim_window_s, repeat_interval_ms, repeat_max,
+       repeat_count, repeat_from_id, description, min_days, dm_winners, bonus_roles,
+       max_entries, entry_cooldown_s, winner_exclusion_days, hide_entries,
+       ping_role_id, reminder_mins)
+    SELECT guild_id, channel_id, host_id, prize, winner_count, ?, 'live',
+       required_role_id, min_level, claim_window_s, repeat_interval_ms, repeat_max,
+       repeat_count + 1, COALESCE(repeat_from_id, id), description, min_days, dm_winners, bonus_roles,
+       max_entries, entry_cooldown_s, winner_exclusion_days, hide_entries,
+       ping_role_id, reminder_mins
+    FROM giveaways WHERE id = ?
+  `),
+  copyBonus: db.prepare(`
+    INSERT OR IGNORE INTO giveaway_bonus (giveaway_id, role_id, bonus_entries)
+    SELECT ?, role_id, bonus_entries FROM giveaway_bonus WHERE giveaway_id = ?
+  `),
+  // Live but never posted (a post that failed, or a repeat from before
+  // 2026-11-16). A minute's grace so a giveaway being posted right now by
+  // b!giveaway or the dashboard isn't posted twice.
+  unposted: db.prepare(`
+    SELECT * FROM giveaways WHERE status = 'live' AND message_id IS NULL AND COALESCE(paused, 0) = 0
+    AND created_at <= unixepoch() - 60 AND ends_at > unixepoch() + 60
+  `),
   getBonusRoles: db.prepare(`SELECT role_id, bonus_entries FROM giveaway_bonus WHERE giveaway_id = ?`),
   setBonusRole:  db.prepare(`INSERT OR REPLACE INTO giveaway_bonus (giveaway_id, role_id, bonus_entries) VALUES (?, ?, ?)`),
 };
@@ -272,21 +300,14 @@ export async function endGiveaway(client, giveawayId) {
     });
   } catch { /* non-fatal */ }
 
-  // Schedule repeat if configured
+  // Repeat if configured: the next round copies every setting and is posted
+  // straight away. It used to be added as "live" without a message, so
+  // nobody could enter it and it ended with no entries, round after round.
   if (gw.repeat_interval_ms && (gw.repeat_max === 0 || gw.repeat_count < gw.repeat_max)) {
     const newEndsAt = Math.floor(Date.now() / 1000) + Math.floor(gw.repeat_interval_ms / 1000);
-    db.prepare(`
-      INSERT INTO giveaways
-        (guild_id, channel_id, host_id, prize, winner_count, ends_at, status,
-         required_role_id, min_level, claim_window_s, repeat_interval_ms, repeat_max,
-         repeat_count, repeat_from_id)
-      VALUES (?, ?, ?, ?, ?, ?, 'live', ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      gw.guild_id, gw.channel_id, gw.host_id, gw.prize, gw.winner_count,
-      newEndsAt, gw.required_role_id, gw.min_level, gw.claim_window_s,
-      gw.repeat_interval_ms, gw.repeat_max,
-      gw.repeat_count + 1, gw.repeat_from_id ?? giveawayId,
-    );
+    const next = stmts.repeatRound.run(newEndsAt, giveawayId).lastInsertRowid;
+    stmts.copyBonus.run(next, giveawayId);
+    await postGiveawayEmbed(client, next);
   }
 
   return winners;
@@ -317,13 +338,17 @@ export async function postGiveawayEmbed(client, giveawayId) {
   const gw = getGiveaway(giveawayId);
   if (!gw) return null;
 
-  const embed = buildGiveawayEmbed(gw, 0);
+  const embed = buildGiveawayEmbed(gw, getEntryCount(giveawayId));
+  // The ping role, if set, is pinged and nothing else: a role ID that isn't
+  // the server's own (@everyone), with mentions limited to that role.
+  const ping = /^\d{17,20}$/.test(gw.ping_role_id ?? '') && gw.ping_role_id !== gw.guild_id ? gw.ping_role_id : null;
 
   try {
     const msg = await client.rest.post(`/channels/${gw.channel_id}/messages`, {
       body: {
-        content: '🎉 **GIVEAWAY** 🎉',
+        content: `${ping ? `<@&${ping}> ` : ''}🎉 **GIVEAWAY** 🎉`,
         embeds:  [embed.toJSON()],
+        allowed_mentions: ping ? { roles: [ping] } : { parse: [] },
       },
     });
     stmts.setMsg.run(msg.id, giveawayId);
@@ -358,6 +383,8 @@ function buildGiveawayEmbed(gw, entryCount) {
   if (gw.required_role_id) {
     embed.addFields({ name: 'Required Role', value: `<@&${gw.required_role_id}>`, inline: true });
   }
+  if (gw.min_level > 0) embed.addFields({ name: 'Min Level', value: String(gw.min_level), inline: true });
+  if (gw.min_days > 0) embed.addFields({ name: 'Account Age', value: `${gw.min_days}+ days`, inline: true });
 
   embed.setFooter({ text: 'React with 🎉 to enter!' }).setTimestamp();
   return embed;
@@ -388,7 +415,74 @@ async function updateGiveawayEmbed(client, gw, winners, entryCount) {
 
 // ─── Giveaway poller ──────────────────────────────────────────────────────────
 const POLL_MS = 15_000;
+// The entry count updates live: an entry schedules an edit, and edits to one
+// giveaway are at least LIVE_EDIT_GAP_MS apart, so a rush of entries becomes
+// one edit every few seconds (same pace as a busy poll). The old once-a-minute
+// cap came from editing every live giveaway every 15s whether or not anything
+// changed: six at once ran to 360 edits per 15 min and got Bloo rate limited.
+// Edits still only happen when the count has changed.
+const LIVE_EDIT_GAP_MS = 5_000;
+const _lastEntryCount = new Map(); // giveawayId -> what the message last showed
+const _lastEditAt = new Map();     // giveawayId -> when it was last edited
+const _pendingEdit = new Map();    // giveawayId -> timer for a scheduled count edit
+
+async function refreshEntryCount(client, gw) {
+  const count = getEntryCount(gw.id);
+  // Everything the embed shows, so an edit (b!giveaway edit, or the dashboard
+  // from its own process) shows up too, not only a new entry.
+  const shown = JSON.stringify([count, gw.prize, gw.description, gw.ends_at, gw.winner_count, gw.required_role_id, gw.min_level, gw.min_days]);
+  if (_lastEntryCount.get(gw.id) === shown) return;
+  if (Date.now() - (_lastEditAt.get(gw.id) ?? 0) < LIVE_EDIT_GAP_MS) return scheduleCountRefresh(client, gw.id);
+  try {
+    const embed = buildGiveawayEmbed(gw, count);
+    await client.rest.patch(`/channels/${gw.channel_id}/messages/${gw.message_id}`, { body: { embeds: [embed.toJSON()] } });
+    _lastEntryCount.set(gw.id, shown);
+    _lastEditAt.set(gw.id, Date.now());
+    if (_lastEntryCount.size > 500) {
+      const oldest = _lastEntryCount.keys().next().value;
+      _lastEntryCount.delete(oldest);
+      _lastEditAt.delete(oldest);
+    }
+  } catch { /* non-fatal, embed may have been deleted */ }
+}
+
+// One pending edit per giveaway; entries that arrive meanwhile ride along.
+function scheduleCountRefresh(client, giveawayId) {
+  if (_pendingEdit.has(giveawayId)) return;
+  const wait = Math.max(1_500, LIVE_EDIT_GAP_MS - (Date.now() - (_lastEditAt.get(giveawayId) ?? 0)));
+  const t = setTimeout(() => {
+    _pendingEdit.delete(giveawayId);
+    const gw = getGiveaway(giveawayId);
+    if (gw?.status === 'live' && gw.message_id) resilience.runLight('giveawaySystem.count', () => refreshEntryCount(client, gw));
+  }, wait);
+  t.unref?.();
+  _pendingEdit.set(giveawayId, t);
+}
+
+// ─── Keep entry reactions ─────────────────────────────────────────────────────
+// On (default): a member's 🎉 stays after their entry is accepted. Off: Bloo
+// removes it once the entry counts, and the live Entries count shows the
+// total instead. Per server: b!giveaway reactions, or the dashboard.
+try { db.exec('ALTER TABLE guild_settings ADD COLUMN gw_keep_reactions INTEGER NOT NULL DEFAULT 1'); } catch { /* already there */ }
+export function getGiveawayKeepReactions(guildId) {
+  try { return (db.prepare('SELECT gw_keep_reactions FROM guild_settings WHERE guild_id = ?').get(guildId)?.gw_keep_reactions ?? 1) !== 0; }
+  catch { return true; }
+}
+export function setGiveawayKeepReactions(guildId, on) {
+  db.prepare('INSERT OR IGNORE INTO guild_settings (guild_id, prefix, updated_at) VALUES (?, ?, unixepoch())').run(guildId, process.env.PREFIX ?? 'b!');
+  db.prepare('UPDATE guild_settings SET gw_keep_reactions = ?, updated_at = unixepoch() WHERE guild_id = ?').run(on ? 1 : 0, guildId);
+  return getGiveawayKeepReactions(guildId);
+}
+
+// Takes a member's 🎉 off the giveaway message (best effort).
+async function removeEntryReaction(client, gw, userId) {
+  if (!gw.message_id) return;
+  try {
+    await client.rest.delete(`/channels/${gw.channel_id}/messages/${gw.message_id}/reactions/${encodeURIComponent('🎉')}/${userId}`);
+  } catch { /* already gone, or no Manage Messages */ }
+}
 let _gwTimer  = null;
+const _postTriedAt = new Map(); // giveawayId -> when posting a missing message was last tried
 
 export function startGiveawayPoller(client) {
   if (_gwTimer) return;
@@ -397,6 +491,7 @@ export function startGiveawayPoller(client) {
     // 1. Post scheduled giveaways
     const scheduled = stmts.scheduled.all();
     for (const gw of scheduled) {
+      if (isGuildBlocked(gw.guild_id)) continue;
       stmts.setStatus.run('live', gw.id);
       await postGiveawayEmbed(client, gw.id);
     }
@@ -404,12 +499,14 @@ export function startGiveawayPoller(client) {
     // 2. End expired giveaways
     const expired = stmts.expired.all();
     for (const gw of expired) {
+      if (isGuildBlocked(gw.guild_id)) continue;
       await endGiveaway(client, gw.id);
     }
 
     // 3. Send reminders (ends within 5 minutes)
     const reminders = stmts.needsReminder.all();
     for (const gw of reminders) {
+      if (isGuildBlocked(gw.guild_id)) continue;
       stmts.setReminder.run(gw.id);
       try {
         await client.rest.post(`/channels/${gw.channel_id}/messages`, {
@@ -418,17 +515,19 @@ export function startGiveawayPoller(client) {
       } catch { /* non-fatal */ }
     }
 
-    // 4. Update active embeds (entry count refresh)
-    const live = db.prepare(`SELECT * FROM giveaways WHERE status = 'live' AND message_id IS NOT NULL`).all();
-    for (const gw of live) {
-      const count = getEntryCount(gw.id);
-      try {
-        const embed = buildGiveawayEmbed(gw, count);
-        await client.rest.patch(`/channels/${gw.channel_id}/messages/${gw.message_id}`, {
-          body: { embeds: [embed.toJSON()] },
-        });
-      } catch { /* non-fatal, embed may have been deleted */ }
+    // 4. Post live giveaways that have no message yet. Each is tried at most
+    // every 5 minutes, so a channel Bloo can't post in isn't hammered.
+    for (const gw of stmts.unposted.all()) {
+      if (isGuildBlocked(gw.guild_id)) continue;
+      if (Date.now() - (_postTriedAt.get(gw.id) ?? 0) < 5 * 60_000) continue;
+      _postTriedAt.set(gw.id, Date.now());
+      if (await postGiveawayEmbed(client, gw.id)) logger.info(`[GIVEAWAY] Posted #${gw.id}, which was live without a message`);
     }
+
+    // 5. Backstop for the live count (after a restart, or an entry made
+    // some other way). Entries normally refresh it within seconds, below.
+    const live = db.prepare(`SELECT * FROM giveaways WHERE status = 'live' AND message_id IS NOT NULL`).all();
+    for (const gw of live) await refreshEntryCount(client, gw);
   };
 
   resilience.runLight('giveawaySystem.tick', tick);
@@ -437,24 +536,48 @@ export function startGiveawayPoller(client) {
   logger.info('[GIVEAWAY] Poller started (15s interval).');
 }
 
+// A member's XP level, 0 with no row. Prepared on first use: xp_users is
+// created by xpSystem.js, which may load after this file on a fresh install.
+let _levelStmt = null;
+function memberLevel(guildId, userId) {
+  try {
+    _levelStmt ??= db.prepare('SELECT level FROM xp_users WHERE guild_id = ? AND user_id = ?');
+    return _levelStmt.get(guildId, userId)?.level ?? 0;
+  } catch { return 0; }
+}
+
 // ─── Handle reaction entry ────────────────────────────────────────────────────
 export async function handleGiveawayReaction(client, giveawayId, userId) {
   const gw = getGiveaway(giveawayId);
   if (!gw || gw.status !== 'live') return false;
   if (gw.paused) return false; // no entries while paused
 
-  if (stmts.isBlacklisted.get(giveawayId, userId)) return false;
-  if (isEntered(giveawayId, userId)) return false;
+  // Already entered (say they re-reacted after Bloo removed their 🎉): the
+  // entry stands. Clear the new reaction again if the server doesn't keep them.
+  if (isEntered(giveawayId, userId)) {
+    if (!getGiveawayKeepReactions(gw.guild_id)) await removeEntryReaction(client, gw, userId);
+    return false;
+  }
 
-  // Required role check
-  if (gw.required_role_id) {
+  // A reaction that doesn't count as an entry is removed, so it isn't
+  // mistaken for one: blacklisted, or missing the role, level or account age.
+  let refused = !!stmts.isBlacklisted.get(giveawayId, userId);
+  if (!refused && gw.required_role_id) {
     const member = await client.rest.get(`/guilds/${gw.guild_id}/members/${userId}`).catch(() => null);
-    if (!member?.roles?.includes?.(gw.required_role_id) && !member?.roles?.some?.(r => r === gw.required_role_id)) {
-      return false;
-    }
+    if (!member?.roles?.includes?.(gw.required_role_id) && !member?.roles?.some?.(r => r === gw.required_role_id)) refused = true;
+  }
+  // Minimum level and account age. Both were settable (b!giveaway edit,
+  // the dashboard) but entry never checked them until 2026-11-09.
+  if (!refused && gw.min_level > 0 && memberLevel(gw.guild_id, userId) < gw.min_level) refused = true;
+  if (!refused && gw.min_days > 0 && accountAgeDays(userId) < gw.min_days) refused = true;
+  if (refused) {
+    await removeEntryReaction(client, gw, userId);
+    return false;
   }
 
   enterGiveaway(giveawayId, userId);
+  scheduleCountRefresh(client, giveawayId);
+  if (!getGiveawayKeepReactions(gw.guild_id)) await removeEntryReaction(client, gw, userId);
 
   // Apply bonus entries from bonus roles
   const bonusRoles = stmts.getBonusRoles.all(giveawayId);
@@ -517,7 +640,8 @@ export function editGiveaway(guildId, id, field, value) {
   if (col === 'winner_count' && !(Number.isInteger(value) && value >= 1 && value <= 20)) throw new GiveawayError('Winners must be from 1 to 20.');
   if ((col === 'min_level' || col === 'min_days') && value != null && !(Number.isInteger(value) && value >= 0 && value <= 10000)) throw new GiveawayError('Use a whole number, or off.');
   if (col === 'prize' && (!value || String(value).length > 200)) throw new GiveawayError('The prize needs a name, up to 200 characters.');
-  db.prepare(`UPDATE giveaways SET ${col} = ? WHERE id = ?`).run(value ?? null, gw.id);
+  // min_level is NOT NULL (0 = no minimum); the other columns take NULL for off.
+  db.prepare(`UPDATE giveaways SET ${col} = ? WHERE id = ?`).run(value ?? (col === 'min_level' ? 0 : null), gw.id);
   return getGiveaway(gw.id);
 }
 

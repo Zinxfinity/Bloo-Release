@@ -4,7 +4,7 @@ import logger from '../utils/logger.js';
 // One-time cleanup for features that have been removed. Runs on every start
 // and does nothing once a feature's leftovers are gone.
 
-const API = () => (process.env.FLUXER_API || 'https://api.fluxer.app').replace(/\/+$/, '');
+import { restBase as API } from '../config/instance.js';
 
 const tableExists = name =>
   !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name);

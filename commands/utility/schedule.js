@@ -15,6 +15,7 @@ export default {
   name: 'schedule',
   aliases: ['sched'],
   description: 'Post a message or announcement, or lock or unlock a channel, at a set time.',
+  example: '{prefix}schedule add announcement #announcements 2h Movie night starts in one hour!\n{prefix}schedule add lock #general 1d\n{prefix}schedule list\n{prefix}schedule cancel 3',
   usage: '{prefix}schedule add <message|announcement|lock|unlock> #channel <in: 30m, 2h, 1d> [text]\n{prefix}schedule list\n{prefix}schedule cancel <id>',
   requiredPermission: Permissions.KICK_MEMBERS,
 

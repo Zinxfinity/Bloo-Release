@@ -23,6 +23,7 @@ export function setTicketField(guildId, field, value) {
     'channel_id','panel_message_id','support_role_id',
     'icon_url','banner_url','title','description','category_id','color',
     'close_emoji','close_delay_seconds','opener_perms','opener_can_close',
+    'one_ticket_total',
   ];
   if (!allowed.includes(field)) throw new Error(`Unknown ticket config field: ${field}`);
   stmts.ensureConfig.run(guildId);

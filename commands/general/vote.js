@@ -20,6 +20,7 @@ export default {
   name: 'vote',
   aliases: ['upvote', 'supporter'],
   description: 'Vote for Bloo on FluxerList and see what voters get.',
+  example: '{prefix}vote',
   usage: '{prefix}vote',
   requiredPermission: null,
   cooldown: 5,

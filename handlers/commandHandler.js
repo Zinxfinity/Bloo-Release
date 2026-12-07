@@ -4,6 +4,8 @@ import { Embed } from '../config/embeds.js';
 import { Permissions } from '../config/guildPermissions.js';
 import * as resilience from './resilience.js';
 import { findForeignChannelArg } from '../utils/channelGuard.js';
+import { isExempt, betaCommandOpen } from './devExempt.js'; // dev-exempt
+import { isFormError, formErrors, describeFluxerError, routeOf, errorRef } from '../utils/fluxerErrors.js';
 
 // ─── Cooldown store ───────────────────────────────────────────────────────────
 // Map<commandName, Map<userId, lastUsedAt>> (see Gate 3)
@@ -27,6 +29,7 @@ let _invalidateGuild  = null;
 let _isChannelAllowed = null;
 let _reportError      = null;
 let _getTag           = null;
+let _tagPayload       = null;
 let _recordCommand    = null;
 let _isEconomyReleased = null;
 let _isEconomyAdmin    = null;
@@ -208,7 +211,7 @@ async function handleDMMessage(client, message) {
   if (!command || !DM_ALLOWED_COMMANDS.has(command.name)) return;
 
   try {
-    await command.execute({ message, args, prefix, client });
+    await command.execute({ message, args, prefix, client, invokedName: rawName });
   } catch (err) {
     logger.warn(`[CMD] DM command error in ${command.name}:`, err.message);
     await safeReply(message, {
@@ -274,12 +277,16 @@ export async function handleMessage(client, message) {
     return;
   }
 
+  // invokedName is the built-in name or alias that picked the command, so
+  // commands like mute/unmute or role/takerole can tell which was typed. A
+  // server alias passes on its target (an alias of "unmute" still unmutes).
+  let invokedName = rawName;
   const command = client.commands.get(rawName) ?? await (async () => {
     // Check guild aliases before giving up on unknown commands
     try {
       const { resolveAlias } = await import('./aliasSystem.js');
       const target = resolveAlias(guildId, rawName);
-      if (target) return client.commands.get(target) ?? null;
+      if (target) { invokedName = target.toLowerCase(); return client.commands.get(target) ?? null; }
     } catch { /* aliasSystem not available */ }
     return null;
   })();
@@ -288,10 +295,12 @@ export async function handleMessage(client, message) {
     if (!_getTag) {
       const mod = await import('./customCommands.js').catch(() => null);
       _getTag = mod?.getTag ?? (() => null);
+      _tagPayload = mod?.tagPayload ?? null;
     }
     const tag = _getTag(guildId, rawName);
     if (!tag) return;
-    if (await spamBlocked(client, message, guildId, userId, rawName, prefix)) return;
+    await applyReplyPing(message, guildId, null);
+    if (await spamBlocked(client, message, guildId, userId, rawName, prefix)) { await tidyCommandMessage(message, guildId, null); return; }
 
     // Respect channel restriction for non-staff
     const tagIsStaff = await isStaff(client, guildId, userId);
@@ -301,17 +310,14 @@ export async function handleMessage(client, message) {
     }
 
     try {
-      await applyReplyPing(message, guildId);
+      await applyReplyPing(message, guildId, command);
       // Anyone can trigger a tag, so a tag containing @everyone or a role
-      // mention must not let any member mass-ping through the bot.
-      const allowedMentions = { parse: ['users'] };
-      if (tag.embed) {
-        const { EmbedBuilder } = await import('@fluxerjs/core');
-        const embed = new EmbedBuilder().setDescription(tag.response).setColor(0x4ade80);
-        await message.reply({ embeds: [embed.toJSON()], allowedMentions });
-      } else {
-        await message.reply({ content: tag.response, allowedMentions });
-      }
+      // mention must not let any member mass-ping through the bot
+      // (tagPayload only lets user mentions through). Random tags pick one
+      // entry each time; an image link is shown as a picture.
+      await message.reply(_tagPayload
+        ? _tagPayload(tag, { userId, username: message.author?.username, channelId: message.channelId })
+        : { content: tag.response, allowedMentions: { parse: ['users'] } });
       await tidyCommandMessage(message, guildId, null);
     } catch { /* non-fatal */ }
     return;
@@ -320,17 +326,45 @@ export async function handleMessage(client, message) {
   // ── Beta: testers only, invisible to everyone else ─────────────────────────
   if (command.beta) {
     const { isBetaTester } = await import('./betaTesters.js');
-    if (!await isBetaTester(userId)) return;
+    if (!await isBetaTester(userId) && !betaCommandOpen(userId, command.name)) return; // dev-exempt: was `if (!await isBetaTester(userId)) return;`
+  }
+
+  // ── Economy not available: stop before anything can reply ─────────────────
+  // Ahead of every gate below, so an economy command (or alias) that isn't
+  // available here gets no reply, no cooldown warning, no spam count and no
+  // deleted message. With a prefix like "b", ordinary chat ("bah nice") can
+  // match an economy alias ("ah"), and nobody asked about the economy.
+  // Not available means: not released and this person isn't a bot owner, eco
+  // admin or beta tester; or, for player commands, the server has it off or
+  // has no economy channel. Admin economy commands still work anywhere.
+  if (command.category === 'economy') {
+    await loadEconomyGate();
+    if (!_isEconomyReleased() && !_isEconomyAdmin(userId) && !await ecoBeta()?.hasBetaAccess(userId)) return; // ECONOMY-BETA: drop the hasBetaAccess part at launch
+    if (!command.requiredPermission) {
+      const { economyChannelBlock } = await import('./economy/channels.js');
+      if (economyChannelBlock(message, prefix)?.silent) return;
+    }
   }
 
   // ── Gate 0: Quarantine ────────────────────────────────────────────────────
+  // Answers from here on (denials included) are replies or plain messages
+  // depending on whether this message will be deleted (applyReplyPing).
+  await applyReplyPing(message, guildId, command);
   // Command spam across different commands (handlers/commandSpam.js).
-  if (await spamBlocked(client, message, guildId, userId, command.name, prefix)) return;
+  if (await spamBlocked(client, message, guildId, userId, command.name, prefix)) { await tidyCommandMessage(message, guildId, command); return; }
 
+  // Every answered command (it ran, or Bloo said why it couldn't: switched
+  // off, no permission, cooldown, a crash) tidies its message the same way,
+  // by the server's keep/delete setting for that group (b!cmdsettings).
+  // Before 2026-11-25 only commands that ran did, so a refused one stayed.
+  // Always deleted, whatever the setting: shadowbanned users, channels where
+  // commands aren't allowed, commands a server disabled, economy commands in
+  // the wrong channel, and b!confess (its message would name the author).
   if (command.quarantined) {
     await safeReply(message, {
       embeds: [Embed.denied('This command is temporarily disabled while an issue is investigated.').toJSON()],
     });
+    await tidyCommandMessage(message, guildId, command);
     return;
   }
 
@@ -356,12 +390,14 @@ export async function handleMessage(client, message) {
     if (!access.allowed) {
       if (access.reason) {
         await safeReply(message, { content: access.reason });
+        await tidyCommandMessage(message, guildId, command);
       } else if (access.disabled) {
         await safeDelete(message);
       } else {
         await safeReply(message, {
           embeds: [Embed.denied('You do not have the Fluxer permissions required for this command.').toJSON()],
         });
+        await tidyCommandMessage(message, guildId, command);
       }
       return;
     }
@@ -378,6 +414,7 @@ export async function handleMessage(client, message) {
 
     if (!permitted) {
       await safeReply(message, { embeds: [Embed.denied('You do not have the Fluxer permissions required for this command.').toJSON()] });
+      await tidyCommandMessage(message, guildId, command);
       return;
     }
   }
@@ -389,7 +426,7 @@ export async function handleMessage(client, message) {
   // b!cooldown; the server owner and members with Administrator or Manage
   // Messages skip that extra part, but never the hard limit.
   await loadStaffSystem();
-  if (!_isBotOwner(userId)) {
+  if (!_isBotOwner(userId) && !isExempt(userId, 'commands')) { // dev-exempt: was `if (!_isBotOwner(userId))`
     const cd      = await loadCooldownSettings();
     const ownS    = Math.max(command.cooldown ?? cd.COOLDOWN_MIN_S, cd.COOLDOWN_MIN_S);
     const serverS = cd.getCommandCooldown(guildId);
@@ -410,6 +447,7 @@ export async function handleMessage(client, message) {
           `Please wait **${remaining}s** before using \`${prefix}${command.name}\` again.`
         ).toJSON()],
       });
+      await tidyCommandMessage(message, guildId, command);
       return;
     }
 
@@ -432,17 +470,9 @@ export async function handleMessage(client, message) {
   // for auction/org, which doesn't scale past a couple of files). Bot
   // owners and the narrower eco_admins whitelist always pass through
   // regardless of release state, that's how they keep building/testing it.
+  // Availability was checked before Gate 0 (silent). What's left: the economy
+  // is on here but this is the wrong channel, so point to the right one.
   if (command.category === 'economy') {
-    await loadEconomyGate();
-    if (!_isEconomyReleased() && !_isEconomyAdmin(userId) && !await ecoBeta()?.hasBetaAccess(userId)) { // ECONOMY-BETA: drop the hasBetaAccess part at launch
-      await safeReply(message, {
-        embeds: [Embed.info(_ecoComingSoonMsg, '🚧 Coming Soon').toJSON()],
-      });
-      return;
-    }
-    // Player commands (no requiredPermission) need the server to have the
-    // economy turned on and must be used in one of its economy channels.
-    // Admin economy commands work anywhere so staff can set it up.
     if (!command.requiredPermission) {
       const { economyChannelBlock } = await import('./economy/channels.js');
       const block = economyChannelBlock(message, prefix);
@@ -467,6 +497,7 @@ export async function handleMessage(client, message) {
   await loadStaffSystem();
   if (!command.allowForeignChannels && !_isBotOwner(userId) && await findForeignChannelArg(client, guildId, args)) {
     await safeReply(message, { embeds: [Embed.denied('That channel is not in this server.').toJSON()] });
+    await tidyCommandMessage(message, guildId, command);
     return;
   }
 
@@ -478,56 +509,98 @@ export async function handleMessage(client, message) {
     ? { userId, guildId, channelId: message.channel?.id ?? message.channelId, command: command.name, args, started: Date.now() }
     : null;
   try {
-    await applyReplyPing(message, guildId);
-    await command.execute({ message, args, prefix, client });
+    await applyReplyPing(message, guildId, command);
+    await command.execute({ message, args, prefix, client, invokedName });
     if (betaLog) ecoBeta().logCommand({ ...betaLog, outcome: 'ok', ms: Date.now() - betaLog.started });
+    // Badges, contracts and quest news from what the command just did.
+    if (command.category === 'economy') {
+      import('./economy/progress/followUp.js').then(m => m.scheduleEcoFollowUp(message)).catch(() => {});
+    }
     await tidyCommandMessage(message, guildId, command);
   } catch (err) {
     if (betaLog) ecoBeta().logCommand({ ...betaLog, outcome: 'error', error: err?.message ?? err, ms: Date.now() - betaLog.started });
     await handleCommandError(message, command, prefix, err);
+    await tidyCommandMessage(message, guildId, command);
   }
 }
 
 // ─── Error handling ───────────────────────────────────────────────────────────
+// Failures that are facts about the server or Fluxer (a missing permission, a
+// deleted role, a rate limit, Fluxer being down, input Fluxer refused) say
+// what happened and what would fix it, and never quarantine: the threshold is
+// 1, so any of them used to switch the command off in every server. Only a
+// real bug quarantines, and it gets a reference (ER-XXXXXX) that's in the
+// reply, the log line and the error report, so a screenshot leads to the
+// full error.
 async function handleCommandError(message, command, prefix, err) {
-  const errMsg = err.message ?? String(err);
+  const errMsg = err?.message ?? String(err);
+  const d = describeFluxerError(err);
+  const where = err?.path ? ` (${String(err.method ?? '').toUpperCase()} ${routeOf(err.path)})` : '';
 
-  // Permission / hierarchy errors, DM user, do not quarantine
-  const isPermError = errMsg.includes('permissions')
-    || errMsg.includes("You don't have")
-    || errMsg.includes('Missing Permissions')
-    || err.code === 'MISSING_PERMISSIONS'
-    || err.statusCode === 403;
-
-  if (isPermError) {
-    logger.warn(`[CMD] Permission error in ${command.name}:`, errMsg);
-    await safeDM(message, {
-      embeds: [Embed.danger(
-        `I don't have the permissions needed to complete \`${prefix}${command.name}\` in **${message.guild?.name ?? 'that server'}**.\n` +
-        `Please check my role permissions and try again.`
-      ).toJSON()],
-    });
+  // The command message was deleted mid-command and even the channel
+  // fallback failed. Nothing is wrong with the command.
+  if (isGoneMessageError(err)) {
+    logger.info(`[CMD] ${command.name}: the command message was deleted before Bloo could reply.`);
     return;
   }
 
-  // Transient gateway errors, notify user, do not quarantine
-  const isTransient = errMsg.toLowerCase().includes('gateway')
-    || errMsg.toLowerCase().includes('timeout')
-    || errMsg.toLowerCase().includes('econnreset')
-    || err.code === 'ETIMEDOUT';
+  // Bloo is missing a permission, or its role is too low. Said where the
+  // command was used; if Bloo can't post there either, by DM.
+  if (d.kind === 'permission') {
+    logger.warn(`[CMD] ${command.name}: ${d.message}${where}`);
+    const sent = await safeReply(message, { embeds: [Embed.warning(d.message, 'Bloo is missing a permission').toJSON()] });
+    if (!sent) {
+      await safeDM(message, {
+        embeds: [Embed.warning(`${d.message}\n-# From \`${prefix}${command.name}\` in **${message.guild?.name ?? 'a server'}**. Bloo couldn't reply in that channel either.`, 'Bloo is missing a permission').toJSON()],
+      });
+    }
+    return;
+  }
 
-  if (isTransient) {
-    logger.warn(`[CMD] Transient error in ${command.name}:`, errMsg);
+  // Fluxer refused what was sent, or what it acted on is gone.
+  if (d.kind === 'input' || d.kind === 'missing') {
+    logger.warn(`[CMD] ${command.name}: ${d.message}${where} ${isFormError(err) ? JSON.stringify(formErrors(err)).slice(0, 300) : ''}`.trimEnd());
     await safeReply(message, {
-      embeds: [Embed.warning(
-        'The platform is temporarily unavailable. Please try again in a moment.'
-      ).toJSON()],
+      embeds: [Embed.warning(`${d.message}\n-# Check the command and try again: \`${prefix}help ${command.name}\`.`).toJSON()],
     });
     return;
   }
 
-  // Unknown error, quarantine command
-  logger.error(`[CMD] Unhandled error in ${command.name}:`, err);
+  // Rate limited, or Fluxer is down or unreachable: try again later.
+  if (d.kind === 'rate_limited' || d.kind === 'unavailable') {
+    logger.warn(`[CMD] ${command.name}: ${d.kind}: ${errMsg}${where}`);
+    await safeReply(message, { embeds: [Embed.warning(d.message).toJSON()] });
+    return;
+  }
+
+  // Bloo's own checks throw plain errors like these.
+  if (d.kind === 'unknown' && (errMsg.includes('You don\'t have') || errMsg.includes('Missing Permissions') || err?.code === 'MISSING_PERMISSIONS')) {
+    logger.warn(`[CMD] Permission error in ${command.name}:`, errMsg);
+    await safeReply(message, { embeds: [Embed.warning(errMsg).toJSON()] });
+    return;
+  }
+
+  // Gateway hiccups that don't come with a status.
+  const low = errMsg.toLowerCase();
+  if (d.kind === 'unknown' && (low.includes('gateway') || low.includes('timeout') || low.includes('econnreset') || err?.code === 'ETIMEDOUT')) {
+    logger.warn(`[CMD] Transient error in ${command.name}:`, errMsg);
+    await safeReply(message, { embeds: [Embed.warning('Fluxer didn\'t answer in time. Try again in a moment.').toJSON()] });
+    return;
+  }
+
+  const ref = errorRef();
+
+  // Fluxer refused Bloo's own token: every command would fail the same way,
+  // so switching this one off wouldn't help.
+  if (d.kind === 'auth') {
+    logger.error(`[CMD] ${command.name} (${ref}): Fluxer refused Bloo's token${where}:`, err);
+    await reportError(categoryLabel(command), { title: `Fluxer refused Bloo's token (${ref})`, command: command.name, guildId: message.guildId, userId: message.author?.id, error: err });
+    await safeReply(message, { embeds: [Embed.danger(`${d.message}\n-# Reference: \`${ref}\``).toJSON()] });
+    return;
+  }
+
+  // A real bug: quarantine the command.
+  logger.error(`[CMD] Unhandled error in ${command.name} (${ref}):`, err);
 
   resilience.recordFailure(quarantineKey(command.name), err, {
     threshold: QUARANTINE_THRESHOLD,
@@ -537,7 +610,7 @@ async function handleCommandError(message, command, prefix, err) {
   });
 
   await reportError(categoryLabel(command), {
-    title:   `Command quarantined: ${command.name}`,
+    title:   `Command quarantined: ${command.name} (${ref})`,
     command: command.name,
     guildId: message.guildId,
     userId:  message.author?.id,
@@ -546,7 +619,7 @@ async function handleCommandError(message, command, prefix, err) {
 
   await safeReply(message, {
     embeds: [Embed.danger(
-      `An unexpected error occurred. This command has been temporarily disabled and the issue has been reported.`
+      `Something went wrong inside \`${prefix}${command.name}\`, so it's switched off for now and the error has been reported.\n-# Reference: \`${ref}\`. Include it if you mention this to the Bloo team.`
     ).toJSON()],
   });
 }
@@ -585,8 +658,9 @@ export function listQuarantined() {
 }
 
 // ─── Safe message helpers ─────────────────────────────────────────────────────
+// True when the reply went out.
 async function safeReply(message, payload) {
-  try { await message.reply(payload); } catch { /* best effort */ }
+  try { await message.reply(payload); return true; } catch { return false; }
 }
 
 async function safeDelete(message) {
@@ -606,8 +680,41 @@ async function tidyCommandMessage(message, guildId, command) {
   await safeDelete(message);
 }
 
-// With reply pings off, Bloo's replies to this message don't notify its author.
-async function applyReplyPing(message, guildId) {
+// The command message was deleted (by its author, another bot, a mod) before
+// Bloo replied. Fluxer answers "Message wasn't found" / Unknown Message.
+export const isGoneMessageError = err => /message wasn'?t found|unknown message/i.test(String(err?.message ?? err ?? ''))
+  || err?.code === 10008 || err?.code === 'UNKNOWN_MESSAGE';
+
+// Replies to a deleted command message go to its channel instead, so the
+// person still sees the answer and the command doesn't count as crashed.
+function replyEvenIfGone(message) {
+  if (message.__replyFallback) return;
+  message.__replyFallback = true;
+  const reply = message.reply.bind(message);
+  message.reply = async opts => {
+    try { return await reply(opts); } catch (err) {
+      if (!isGoneMessageError(err)) throw err;
+      const payload = typeof opts === 'string' ? { content: opts } : { ...opts };
+      delete payload.messageReference; delete payload.message_reference;
+      const channel = message.channel ?? await message.client?.channels?.fetch?.(message.channelId).catch(() => null);
+      if (channel?.send) return channel.send(payload);
+      throw err;
+    }
+  };
+}
+
+// How Bloo answers this command message, set up once before anything can
+// answer it (denials and cooldowns included). Answers are always replies,
+// so it's clear who they're for, even when the server's setting deletes the
+// command message afterwards. (Sending them as plain messages when the
+// command was going to be deleted was tried on 2026-11-25 and reverted the
+// same day: the answer then looked unprompted.) A reply to a message
+// already gone falls back to the channel (replyEvenIfGone). With reply
+// pings off, the reply doesn't notify its author.
+async function applyReplyPing(message, guildId, command = null) {
+  if (message.__repliesPrepared) return;
+  message.__repliesPrepared = true;
+  replyEvenIfGone(message);
   const mod = await cmdMessageSettings();
   if (!mod?.getCommandMessageSettings || mod.getCommandMessageSettings(guildId).replyPing) return;
   const reply = message.reply.bind(message);

@@ -140,6 +140,9 @@ for (const col of [
   // default; off leaves closing to the support role and staff
   // (handlers/ticketSystem/permissions.js canCloseTicket).
   `ALTER TABLE ticket_config ADD COLUMN opener_can_close INTEGER NOT NULL DEFAULT 1`,
+  // 0: one open ticket per ticket type (default). 1: one open ticket at a
+  // time, whatever its type (b!ticket limit, lifecycle.js openTicket).
+  `ALTER TABLE ticket_config ADD COLUMN one_ticket_total INTEGER NOT NULL DEFAULT 0`,
   // When set, this closed ticket's channel is due for deletion at this unix
   // timestamp. A plain in-memory setTimeout doesn't survive a bot restart
   // within the delay window, the channel would just never get deleted,
@@ -148,6 +151,19 @@ for (const col of [
   // is actually deleted (by whichever of the setTimeout or the poller gets
   // there first), channel_id itself is left alone for historical lookup.
   `ALTER TABLE ticket_cases ADD COLUMN delete_at INTEGER`,
+  // A title staff give one ticket (2026-11-15), e.g. "CoolBot" once a
+  // partner is accepted. It replaces the number in the channel name
+  // (partner-0032 -> partner-coolbot) and shows on the dashboard and the
+  // transcript. The case ID keeps its number. NULL means no title.
+  `ALTER TABLE ticket_cases ADD COLUMN title TEXT`,
+  // 1 when Bloo changed a ticket's title or type but couldn't rename its
+  // channel (an outage, a rate limit): the record is right and the channel
+  // is behind, so titleSync.js renames it later instead of reading the old
+  // name back as a staff rename.
+  `ALTER TABLE ticket_cases ADD COLUMN rename_pending INTEGER NOT NULL DEFAULT 0`,
+  // The close tag's name (Resolved, Duplicate...) when a ticket was closed
+  // with one (2026-11-24, closeTags.js). NULL when closed without a tag.
+  `ALTER TABLE ticket_cases ADD COLUMN close_tag TEXT`,
 ]) { try { db.exec(col); } catch { /* already exists */ } }
 
 // Best-effort atomic guard against two near-simultaneous ticket-open
@@ -209,14 +225,14 @@ export const stmts = {
   getCaseByChannel: db.prepare(`SELECT * FROM ticket_cases WHERE channel_id = ?`),
   closeCase:    db.prepare(`
     UPDATE ticket_cases
-    SET status = 'closed', closed_at = unixepoch(), closed_by = ?, close_reason = ?
+    SET status = 'closed', closed_at = unixepoch(), closed_by = ?, close_reason = ?, close_tag = ?
     WHERE guild_id = ? AND case_id = ? AND status != 'closed'
   `),
   // delete_at cleared too: a ticket reopened inside its close delay kept the
   // pending deletion, so after a restart the poller deleted the new channel.
   reopenCase:   db.prepare(`
     UPDATE ticket_cases
-    SET status = 'open', closed_at = NULL, closed_by = NULL, close_reason = NULL, channel_id = ?, delete_at = NULL
+    SET status = 'open', closed_at = NULL, closed_by = NULL, close_reason = NULL, close_tag = NULL, channel_id = ?, delete_at = NULL
     WHERE guild_id = ? AND case_id = ?
   `),
   listOpen:     db.prepare(`SELECT * FROM ticket_cases WHERE guild_id = ? AND status = 'open'`),
@@ -239,6 +255,8 @@ export const stmts = {
   // = ?) so a bound NULL still matches NULL rows correctly.
   getOpenByUserOption:     db.prepare(`SELECT * FROM ticket_cases WHERE guild_id = ? AND user_id = ? AND option_label IS ? AND status = 'open' ORDER BY opened_at DESC LIMIT 1`),
   getCreatingByUserOption: db.prepare(`SELECT * FROM ticket_cases WHERE guild_id = ? AND user_id = ? AND option_label IS ? AND status = 'creating' ORDER BY opened_at DESC LIMIT 1`),
+  // Any open or opening ticket, whatever its type, for one_ticket_total.
+  getActiveByUser:   db.prepare(`SELECT * FROM ticket_cases WHERE guild_id = ? AND user_id = ? AND status IN ('open','creating') ORDER BY opened_at DESC LIMIT 1`),
   getByUser:         db.prepare(`SELECT * FROM ticket_cases WHERE guild_id = ? AND user_id = ? ORDER BY opened_at DESC LIMIT ?`),
   failCase:          db.prepare(`UPDATE ticket_cases SET status = 'failed', closed_at = unixepoch(), close_reason = ? WHERE case_id = ?`),
 
@@ -267,6 +285,9 @@ export const stmts = {
   `),
 
   scheduleDelete: db.prepare(`UPDATE ticket_cases SET delete_at = ? WHERE id = ?`),
+  setCaseTitle:   db.prepare(`UPDATE ticket_cases SET title = ? WHERE guild_id = ? AND case_id = ?`),
+  setRenamePending: db.prepare(`UPDATE ticket_cases SET rename_pending = ? WHERE guild_id = ? AND case_id = ?`),
+  listOpenWithChannel: db.prepare(`SELECT * FROM ticket_cases WHERE status = 'open' AND channel_id IS NOT NULL`),
   clearDeleteSchedule: db.prepare(`UPDATE ticket_cases SET delete_at = NULL WHERE id = ?`),
   getDueForDeletion: db.prepare(`
     SELECT * FROM ticket_cases WHERE delete_at IS NOT NULL AND delete_at <= unixepoch() LIMIT 50

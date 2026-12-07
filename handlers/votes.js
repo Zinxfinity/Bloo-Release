@@ -2,11 +2,17 @@
 //  handlers/votes.js
 //
 //  FluxerList votes and the perks they unlock. On FluxerList a vote is one
-//  per person and lasts until the voter removes it, and there's no webhook,
-//  so Bloo checks two ways:
-//    - checkVote(): one person, live, when they run b!vote (cached 5 min)
-//    - a poll of the whole voter list every 10 minutes, for new votes and
-//      removed ones
+//  per person and lasts until the voter removes it. Bloo hears about votes
+//  three ways:
+//    - FluxerList webhooks (bot.voted, bot.vote_removed): the dashboard
+//      checks each one's signature and adds it to fluxerlist_vote_inbox,
+//      and drainInbox() below applies it within 30 seconds. No API calls.
+//    - checkVote(): one person, live, when they run b!vote (cached 5 min).
+//      Skipped while webhooks are arriving, since the local record is current.
+//    - a poll of the whole voter list: every 30 minutes without webhooks,
+//      once a day with them, as a safety net for a missed event.
+//  FluxerList allows 3,000 API requests per 30 days per key. The 10-minute
+//  poll alone was 4,320; it's now every 30 minutes (1,440) without webhooks.
 //  Perks last while the vote stands: a Supporter mark on rank cards, the
 //  vote-only card theme, an optional Supporter role in the support server,
 //  and an optional thank-you post. FluxerList's only rule is no faked votes
@@ -21,7 +27,9 @@ import db from '../db.js';
 import logger from '../utils/logger.js';
 
 const API = 'https://fluxerlist.com/api/v1';
-const POLL_MS = 10 * 60 * 1000;
+// Without webhooks: 30 minutes is 1,440 requests a month, inside FluxerList's
+// 3,000 per 30 days with room for b!vote checks and the server count.
+const POLL_MS = 30 * 60 * 1000;
 const CHECK_CACHE_MS = 5 * 60 * 1000;
 
 db.exec(`
@@ -35,6 +43,17 @@ db.exec(`
     updated_at  INTEGER NOT NULL DEFAULT (unixepoch())
   );
   CREATE TABLE IF NOT EXISTS fluxerlist_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+  -- Webhook events waiting for the bot. event_id is FluxerList's webhook-id,
+  -- reused on retries, so a retried event is ignored (kept 3 days).
+  CREATE TABLE IF NOT EXISTS fluxerlist_vote_inbox (
+    event_id    TEXT PRIMARY KEY,
+    type        TEXT NOT NULL,
+    user_id     TEXT NOT NULL,
+    username    TEXT,
+    voted_at    TEXT,
+    received_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    done        INTEGER NOT NULL DEFAULT 0
+  );
 `);
 
 const q = {
@@ -126,10 +145,50 @@ async function dropVoter(client, userId) {
   await setSupportRole(client, userId, false);
 }
 
+// ─── Webhooks ─────────────────────────────────────────────────────────────────
+// Called by the dashboard (dashboard/routes/fluxerlistWebhook.js) after it
+// has checked the signature. Only votes for this bot are kept.
+const inboxQ = {
+  add:   db.prepare(`INSERT OR IGNORE INTO fluxerlist_vote_inbox (event_id, type, user_id, username, voted_at) VALUES (?, ?, ?, ?, ?)`),
+  todo:  db.prepare(`SELECT * FROM fluxerlist_vote_inbox WHERE done = 0 ORDER BY received_at LIMIT 50`),
+  done:  db.prepare(`UPDATE fluxerlist_vote_inbox SET done = 1 WHERE event_id = ?`),
+  prune: db.prepare(`DELETE FROM fluxerlist_vote_inbox WHERE received_at < unixepoch() - 3 * 86400`),
+};
+export function recordWebhookEvent(evt) {
+  if (!evt || !['bot.voted', 'bot.vote_removed'].includes(evt.type) || evt.test) return 'ignored';
+  const d = evt.data ?? {};
+  if (botId() && String(d.bot?.fluxer_bot_id ?? '') !== String(botId())) return 'ignored'; // another listing
+  const userId = String(d.voter?.fluxer_id ?? '');
+  if (!/^\d{15,22}$/.test(userId)) return 'ignored';
+  const added = inboxQ.add.run(String(evt.id), evt.type, userId, d.voter?.username ?? null, d.last_voted_at ?? evt.created_at ?? null).changes;
+  q.setMeta.run('webhook_last', String(Date.now()));
+  return added ? 'queued' : 'duplicate';
+}
+
+// Webhooks count as working when one arrived in the last 2 days.
+export function webhooksActive() {
+  const last = Number(q.meta.get('webhook_last')?.value ?? 0);
+  return Date.now() - last < 2 * 86400_000;
+}
+
+export async function drainInbox(client) {
+  for (const e of inboxQ.todo.all()) {
+    try {
+      if (e.type === 'bot.voted') await welcomeVoter(client, e.user_id, e.username, e.voted_at);
+      else if (isSupporter(e.user_id)) await dropVoter(client, e.user_id);
+      checked.delete(e.user_id);
+    } catch (err) { logger.debug(`[VOTES] Webhook event ${e.event_id} failed: ${err.message}`); }
+    inboxQ.done.run(e.event_id);
+  }
+  inboxQ.prune.run();
+}
+
 // ─── On demand (b!vote) ───────────────────────────────────────────────────────
 const checked = new Map(); // userId -> { at, voted }
 export async function checkVote(client, userId, username = null) {
   if (!votingConfigured()) return { voted: isSupporter(userId), votes: null, offline: true };
+  // Webhooks keep the local record current, so no API call is needed.
+  if (webhooksActive()) return { voted: isSupporter(userId), votes: null };
   const hit = checked.get(userId);
   if (hit && Date.now() - hit.at < CHECK_CACHE_MS) return hit;
   try {
@@ -184,11 +243,19 @@ export async function pollVotes(client) {
   return { total, seen: voters.length, removed, firstRun };
 }
 
-let _timer = null;
+let _timer = null, _inboxTimer = null, _lastPoll = 0;
+const DAILY_MS = 24 * 3600_000;
 export function startVotePoller(client) {
   if (_timer || !votingConfigured()) return;
-  const run = () => pollVotes(client).catch(err => logger.warn('[VOTES] Poll failed:', err.message));
+  // With webhooks arriving, the full list is only read once a day.
+  const run = () => {
+    if (webhooksActive() && Date.now() - _lastPoll < DAILY_MS) return;
+    _lastPoll = Date.now();
+    pollVotes(client).catch(err => logger.warn('[VOTES] Poll failed:', err.message));
+  };
   setTimeout(run, 30_000); // after boot settles
   _timer = setInterval(run, POLL_MS);
-  logger.info('[VOTES] FluxerList vote poller started (10m).');
+  _inboxTimer = setInterval(() => drainInbox(client).catch(err => logger.warn('[VOTES] Inbox failed:', err.message)), 30_000);
+  _inboxTimer.unref?.();
+  logger.info('[VOTES] FluxerList votes started: webhook inbox every 30s, voter list every 30m (daily while webhooks arrive).');
 }

@@ -45,16 +45,20 @@ export default {
   name: 'welcome',
   aliases: ['goodbye'],
   description: 'Welcome new members and say goodbye to leavers, with messages, cards and an auto-role.',
-  usage: '{prefix}welcome [channel|message|embed|card|goodbye|autorole|dm|test]',
+  example: '{prefix}welcome channel #welcome\n{prefix}welcome message Welcome {user} to {server}!\n{prefix}welcome card on\n{prefix}welcome card theme aurora\n{prefix}welcome afterrole @Verified\n{prefix}welcome goodbye channel #goodbyes\n{prefix}welcome test',
+  usage: '{prefix}welcome [channel|message|embed|card|goodbye|autorole|afterrole|dm|test]\n{prefix}goodbye [channel|message|embed|card]  (same as {prefix}welcome goodbye)',
   category: 'utility',
 
   requiredPermission: Permissions.BAN_MEMBERS,
 
   cooldown: 5,
 
-  async execute({ message, args, prefix, client }) {
+  async execute({ message, args, prefix, client, invokedName }) {
     const guildId = message.guildId;
     const cfg = getWelcomeConfig(guildId);
+    // b!goodbye channel #x is b!welcome goodbye channel #x. It used to set the
+    // welcome channel instead, since the alias ran the welcome subcommands.
+    if (invokedName === 'goodbye' && args[0]?.toLowerCase() !== 'goodbye') args = ['goodbye', ...args];
     const sub = args[0]?.toLowerCase();
 
     // b!welcome embed / b!welcome goodbye embed <on|off> [#colour]
@@ -86,6 +90,7 @@ export default {
           { name: 'Goodbye',         value: onOff(cfg.goodbye_enabled),                                       inline: true },
           { name: 'Goodbye Channel', value: cfg.goodbye_channel_id ? `<#${cfg.goodbye_channel_id}>` : 'Not set',   inline: true },
           { name: 'Auto-Role',       value: cfg.autorole_id ? `<@&${cfg.autorole_id}>` : 'Not set',          inline: true },
+          { name: 'Welcome After',   value: cfg.welcome_after_role ? `They get <@&${cfg.welcome_after_role}>` : 'Joining',          inline: true },
           { name: 'DM Welcome',      value: onOff(cfg.dm_enabled),                                            inline: true },
           { name: 'Welcome Card',    value: cfg.welcome_card ? `✅ ${WELCOME_CARD_THEMES[cfg.card_theme] ?? 'Bloo'} theme` : '❌ Disabled', inline: true },
           { name: 'Message Style',   value: `Welcome: ${cfg.welcome_embed ? `embed ${cfg.welcome_color ?? ''}` : 'plain text'} · Goodbye: ${cfg.goodbye_embed ? `embed ${cfg.goodbye_color ?? ''}` : 'plain text'}`, inline: false },
@@ -307,6 +312,31 @@ export default {
       return message.reply({ embeds: [Embed.success(`Auto-role set to <@&${roleId}>.`).toJSON()] });
     }
 
+    // ── afterrole <@role|off> ─────────────────────────────────────────────
+    // Welcome members only once they have this role, for servers that
+    // verify new members first. Same as the dashboard's Welcome page.
+    if (sub === 'afterrole') {
+      const val = args[1]?.toLowerCase();
+      if (!val) {
+        return message.reply({ embeds: [Embed.info(cfg.welcome_after_role
+          ? `New members are welcomed once they get <@&${cfg.welcome_after_role}>. Turn it off with \`${prefix}welcome afterrole off\`.`
+          : `New members are welcomed as soon as they join. To wait until they have a role (for example after verifying), use \`${prefix}welcome afterrole @role\`.`).toJSON()], allowedMentions: { parse: [] } });
+      }
+      if (val === 'off') {
+        setWelcomeField(guildId, 'welcome_after_role', null);
+        return message.reply({ embeds: [Embed.success('New members are welcomed as soon as they join again.').toJSON()] });
+      }
+      const roleId = parseId(args[1]) ?? args[1]?.replace(/\D/g, '');
+      const roles = roleId ? await client.rest.get(`/guilds/${guildId}/roles`).catch(() => null) : null;
+      if (!roleId || roleId === guildId || (Array.isArray(roles) && !roles.some(r => r.id === roleId))) {
+        return message.reply({ embeds: [Embed.warning(`Usage: \`${prefix}welcome afterrole @role\` or \`off\`. Pick a role in this server.`).toJSON()] });
+      }
+      setWelcomeField(guildId, 'welcome_after_role', roleId);
+      return message.reply({ embeds: [Embed.success(
+        `New members are now welcomed once they get <@&${roleId}>, with the welcome message, card and DM. Someone who already has it when they join is welcomed straight away. Anyone who leaves first, or doesn't get it within 7 days, isn't welcomed. Auto-role still works as before.`
+      ).toJSON()], allowedMentions: { parse: [] } });
+    }
+
     // ── dm ────────────────────────────────────────────────────────────────
     if (sub === 'dm') {
       const sub2 = args[1]?.toLowerCase();
@@ -320,7 +350,7 @@ export default {
     // ── test ──────────────────────────────────────────────────────────────
     if (sub === 'test') {
       const { sendWelcome } = await import('../../handlers/welcomeSystem.js');
-      await sendWelcome(client, message.member ?? { user: message.author, guild: message.guild, guildId }, { skipAutorole: true });
+      await sendWelcome(client, message.member ?? { user: message.author, guild: message.guild, guildId }, { skipAutorole: true, test: true });
       return message.reply({ embeds: [Embed.success('Test welcome sent (check configured channels).').toJSON()] });
     }
 

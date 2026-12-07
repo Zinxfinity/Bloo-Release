@@ -22,8 +22,11 @@ import { isBotOwner, isRealOwner }    from '../../handlers/staffSystem.js';
 import { Permissions }               from '../../config/guildPermissions.js';
 import {
   listOverrides, setCommandPermission, setCommandRole, resetCommand,
-  disableCommand, enableCommand, getCommandConfig,
+  disableCommand, enableCommand, getCommandConfig, SUB_PERMISSIONS,
 } from '../../handlers/commandPermissions.js';
+
+// Owner-only parts that aren't in SUB_PERMISSIONS on purpose.
+const OWNER_ONLY_PARTS = { massban: 'ban mass', massrole: 'role mass' };
 
 const PERM_NAMES = new Map([
   [Permissions.KICK_MEMBERS,     'Kick Members'],
@@ -71,7 +74,8 @@ export default {
   name: 'permissions',
   aliases: ['perms', 'cmdperms'],
   description: 'Choose who can use each command, by Fluxer permission or by role, or turn commands off.',
-  usage: '{prefix}permissions <list|check|permission|role|reset|disable|enable> [args]',
+  example: '{prefix}permissions list\n{prefix}permissions check ban\n{prefix}permissions role warn @Moderators\n{prefix}permissions disable 8ball Not in this server\n{prefix}permissions enable 8ball\n{prefix}permissions reset warn',
+  usage: '{prefix}permissions <list|check|permission|role|reset|disable|enable> [args]\n{prefix}permissions role softban @role  (parts of {prefix}ban: softban, hardban, banpending, banconfig, banoverride, banunlock)',
   category: 'utility',
 
   requiredPermission: 'SERVER_OWNER', // permanently locked
@@ -95,7 +99,10 @@ export default {
     // looks up), so `perms` or any other alias is stored as its real command.
     const cmdName = rawName && rawName !== 'all' ? (client.commands?.get(rawName)?.name ?? rawName) : rawName;
 
-    if (rawName && rawName !== 'all' && ['check', 'permission', 'role', 'disable', 'enable'].includes(sub) && !client.commands?.get(rawName)) {
+    if (rawName && OWNER_ONLY_PARTS[rawName] && ['permission', 'perm', 'role', 'disable', 'enable'].includes(sub)) {
+      return message.reply({ embeds: [Embed.warning(`\`${prefix}${OWNER_ONLY_PARTS[rawName]}\` is always Server Owner only, so it can't be changed.`).toJSON()] });
+    }
+    if (rawName && rawName !== 'all' && ['check', 'permission', 'perm', 'role', 'disable', 'enable'].includes(sub) && !client.commands?.get(rawName) && !SUB_PERMISSIONS[rawName]) {
       return message.reply({ embeds: [Embed.warning(`\`${rawName}\` isn't a command.`).toJSON()] });
     }
     if (sub === 'disable' && cmdName === 'permissions') {
@@ -126,16 +133,19 @@ export default {
     if (sub === 'check') {
       if (!cmdName) return message.reply({ embeds: [Embed.warning(`Usage: \`${prefix}permissions check <command>\``).toJSON()] });
       const command = client.commands?.get(cmdName);
+      const part    = SUB_PERMISSIONS[cmdName];
+      const builtIn = part ? part.default : command?.requiredPermission;
       const config  = getCommandConfig(guildId, cmdName);
       const embed = new EmbedBuilder()
         .setColor(COLORS.INFO)
         .setTitle(`Permissions: \`${cmdName}\``)
         .addFields(
-          { name: 'Built-in Default', value: command ? requirementLabel(null, command.requiredPermission) : 'Unknown command', inline: true },
-          { name: 'Effective',        value: requirementLabel(config, command?.requiredPermission), inline: true },
+          { name: 'Built-in Default', value: command || part ? requirementLabel(null, builtIn) : 'Unknown command', inline: true },
+          { name: 'Effective',        value: requirementLabel(config, builtIn), inline: true },
           { name: 'Disabled',         value: config?.disabled ? `Yes${config.disabled_msg ? `, "${config.disabled_msg}"` : ''}` : 'No', inline: true },
           { name: 'Override Set By',  value: config?.set_by ? `<@${config.set_by}>` : 'None', inline: true },
         );
+      if (part) embed.setDescription(`Covers \`${prefix}${part.usage}\`: ${part.what.toLowerCase()}. People also need to be allowed \`${prefix}${part.parent}\`.`);
       return message.reply({ embeds: [embed.toJSON()] });
     }
 
@@ -210,6 +220,9 @@ export default {
       `\`${prefix}permissions role warn @Mods\` only people with this role can use it`,
       `\`${prefix}permissions disable fact [message]\` turn a command off (\`enable\` to turn it back on)`,
       `\`${prefix}permissions reset warn\` back to the default (\`reset all\` for every command)`,
+      '',
+      `Parts of \`${prefix}ban\` can be set on their own, like \`${prefix}permissions role softban @Mods\`:`,
+      ...Object.entries(SUB_PERMISSIONS).map(([key, p]) => `\`${key}\` for \`${prefix}${p.usage}\`: ${p.what.toLowerCase()}`),
     ].join('\n'), '🔐 Command permissions').toJSON()] });
   },
 };

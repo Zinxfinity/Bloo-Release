@@ -25,6 +25,7 @@ export default {
   name: 'cmdsettings',
   aliases: ['cmdset'],
   description: 'Choose whether Bloo deletes command messages after they run, and whether its replies ping.',
+  example: '{prefix}cmdsettings\n{prefix}cmdsettings keep on\n{prefix}cmdsettings ping off',
   usage: '{prefix}cmdsettings [keep|staff|economy|ping] [on|off]',
   requiredPermission: Permissions.MANAGE_GUILD,
   cooldown: 3,

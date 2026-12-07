@@ -19,6 +19,7 @@ export default {
   name: 'roleinfo',
   aliases: ['ri'],
   description: 'Show information about a role: colour, permissions, and member count.',
+  example: '{prefix}roleinfo @Moderators',
   usage: '{prefix}roleinfo <@role | roleId>',
   category: 'utility',
 

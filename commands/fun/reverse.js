@@ -18,6 +18,7 @@ export default {
   name: 'reverse',
   aliases: ['backwards'], // not "flip": that's b!coinflip
   description: 'Reverse text, or reverse someone\'s last message.',
+  example: '{prefix}reverse hello world\n{prefix}reverse @Sam',
   usage: '{prefix}reverse <text or @user>',
   category: 'fun',
 

@@ -20,12 +20,13 @@
 //  !ticket status                        , show full config
 //
 //  Public (open to all, auth checked internally):
-//  !ticket close [reason]                , close the current ticket channel
+//  !ticket close [tag] [reason]          , close the current ticket channel, optionally tagged (re, dup...)
 //  !ticket type <keyword>                , recategorize this ticket to an existing category (staff only)
 //  !ticket allow|deny <attach|embed|react> , change what this ticket's opener can do (staff only)
 //
 //  Opener permissions (Ban Members+):
 //  !ticket perms [<permission> <on|off>] , what ticket openers can do by default
+//  !ticket closetag [add|remove|reset]   , the tags tickets can be closed with (closeTags.js)
 //
 //  Blacklist (bypasses the outer gate; blocks blacklisting staff members):
 //  !ticket blacklist add <@user> [reason] , blacklist a user from opening tickets
@@ -48,8 +49,10 @@ import { handleClose } from './close.js';
 import { handleCase } from './case.js';
 import { handleBlacklist } from './blacklist.js';
 import { handleType } from './type.js';
+import { handleName, handleSync } from './name.js';
 import { handlePerms, handleAllowDeny } from './perms.js';
 import { handleReopen } from './reopen.js';
+import { handleCloseTag } from './closetag.js';
 import { Permissions } from '../../../config/guildPermissions.js';
 
 const STAFF_PERMISSION = Permissions.BAN_MEMBERS;
@@ -59,7 +62,8 @@ export default {
   name: 'ticket',
   aliases: ['tickets', 'tk'],
   description: 'Let members open private support tickets. Run {prefix}ticket on its own for every ticket command.',
-  usage: '{prefix}ticket  (every ticket command)\n{prefix}ticket setup\n{prefix}ticket close [reason]',
+  example: '{prefix}ticket setup\n{prefix}ticket channel #support\n{prefix}ticket role @Support\n{prefix}ticket title Need a hand?\n{prefix}ticket option add 🛠️ Technical help\n{prefix}ticket panel\n{prefix}ticket blacklist add @Sam Spamming tickets\n{prefix}ticket close re Sorted, thanks\n{prefix}ticket closetag add bug Bug fixed',
+  usage: '{prefix}ticket  (every ticket command)\n{prefix}ticket setup\n{prefix}ticket close [tag] [reason]\n{prefix}ticket closetag [add <word> <name> | remove <word> | reset]',
 
   // Open at the command level so a ticket opener can run `!ticket close` in
   // their own ticket. Every other subcommand is gated below (config) or
@@ -77,7 +81,7 @@ export default {
     const [sub, ...rest] = args;
     const subCmd = sub?.toLowerCase();
 
-    const selfGated = new Set(['close', 'type', 'case', 'blacklist', 'allow', 'deny']);
+    const selfGated = new Set(['close', 'type', 'name', 'case', 'blacklist', 'allow', 'deny']);
     if (!selfGated.has(subCmd)) {
       if (!await resolveAccess(client, guildId, message.author.id, 'ticket', STAFF_PERMISSION)) {
         const req = requirementLabel(guildId, 'ticket', STAFF_PERMISSION);
@@ -94,11 +98,14 @@ export default {
     if (subCmd === 'option')            return handleOptions(ctx);
     if (subCmd === 'close')             return handleClose(ctx);
     if (subCmd === 'type')              return handleType(ctx);
+    if (subCmd === 'name' || subCmd === 'rename') return handleName(ctx);
+    if (subCmd === 'sync')              return handleSync(ctx);
     if (subCmd === 'case')              return handleCase(ctx);
     if (subCmd === 'blacklist')         return handleBlacklist(ctx);
     if (subCmd === 'perms' || subCmd === 'permissions') return handlePerms(ctx);
     if (subCmd === 'allow' || subCmd === 'deny')         return handleAllowDeny(ctx);
     if (subCmd === 'reopen')            return handleReopen(ctx);
+    if (subCmd === 'closetag' || subCmd === 'closetags') return handleCloseTag(ctx);
 
     const staffLabel = requirementLabel(guildId, 'ticket', STAFF_PERMISSION);
     // Grouped by what someone is trying to do. b!ticket remove still works
@@ -121,19 +128,24 @@ export default {
             `\`${P}ticket closeemoji ❌\` the emoji that closes a ticket when someone reacts with it\n` +
             `\`${P}ticket delay 10\` seconds before a closed ticket's channel is deleted\n` +
             `\`${P}ticket openerclose on|off\` whether members can close their own tickets\n` +
+            `\`${P}ticket limit type|one\` one open ticket of each type, or one at a time\n` +
             `\`${P}ticket perms\` whether members can attach files, embed links or react in their tickets\n` +
+            `\`${P}ticket closetag\` the tags a ticket can be closed with, like \`re\` for Resolved (also \`add\`, \`remove\`)\n` +
             `\`${P}ticket status\` see every setting`,
           inline: false },
         { name: '3. Inside a ticket',
           value:
-            `\`${P}ticket close [reason]\` close it: the support role and staff, plus the member who opened it unless \`openerclose\` is off\n` +
+            `\`${P}ticket close [tag] [reason]\` close it, e.g. \`${P}close re Sorted\` closes as Resolved: the support role and staff, plus the member who opened it unless \`openerclose\` is off\n` +
             `\`${P}ticket type <keyword>\` move it to a different ticket type *(staff)*\n` +
+            `\`${P}ticket name <title>\` give it a title, e.g. partner-0032 becomes partner-coolbot (\`clear\` to undo) *(staff)*\n` +
             `\`${P}ticket allow attach\` / \`deny attach\` let this ticket's member send files, or stop them (also \`embed\`, \`react\`) *(staff)*`,
           inline: false },
         { name: '4. Past tickets and blocking *(staff)*',
           value:
             `\`${P}ticket case <id>\` look up a ticket\n` +
             `\`${P}ticket reopen <id>\` reopen a closed ticket in a new channel\n` +
+            `\`${P}ticket type <id> <keyword>\` / \`${P}ticket name <id> <title>\` change a ticket from anywhere, closed ones too (record only)\n` +
+            `\`${P}ticket sync\` bring channel names and ticket records back in line after an outage\n` +
             `\`${P}ticket blacklist add @user\` stop someone opening tickets (also \`remove\`, \`list\`)`,
           inline: false },
       )

@@ -1,6 +1,7 @@
 import { Embed } from '../../config/embeds.js';
 import { Permissions } from '../../config/guildPermissions.js';
 import { isChannelInGuild } from '../../utils/channelGuard.js';
+import { explainFluxerError } from '../../utils/fluxerErrors.js';
 
 const MAX_SLOWMODE = 21600;
 
@@ -30,6 +31,7 @@ export default {
   name: 'slowmode',
   aliases: ['slow', 'ratelimit'],
   description: 'Set how long members wait between messages in a channel. On its own, it shows the current setting.',
+  example: '{prefix}slowmode 10s\n{prefix}slowmode 5m #general\n{prefix}slowmode off',
   usage: '{prefix}slowmode [off | <time>] [#channel]\nTime units: 5s, 10m, 1h, or raw seconds',
   requiredPermission: Permissions.KICK_MEMBERS,
 
@@ -87,7 +89,7 @@ export default {
         body: { rate_limit_per_user: seconds },
       });
     } catch (err) {
-      return message.reply({ embeds: [Embed.danger(`Failed: ${err.message}`).toJSON()] });
+      return message.reply({ embeds: [Embed.danger(`Failed: ${explainFluxerError(err)}`).toJSON()] });
     }
 
     const action = seconds === 0 ? 'removed' : `set to **${formatDuration(seconds)}**`;

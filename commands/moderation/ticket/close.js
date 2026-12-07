@@ -8,6 +8,7 @@ import { Permissions } from '../../../config/guildPermissions.js';
 import {
   getTicketByChannel, getTicketByCase, closeTicketWithNotice, canCloseTicket, closeRequirementText,
 } from '../../../handlers/ticketSystem/index.js';
+import { takeCloseTag } from '../../../handlers/ticketSystem/closeTags.js';
 
 export async function handleClose({ message, client, prefix, guildId, rest }) {
   const PREFIX = prefix ?? process.env.PREFIX ?? 'b!';
@@ -47,6 +48,8 @@ export async function handleClose({ message, client, prefix, guildId, rest }) {
     return;
   }
 
-  const reason = rest.join(' ') || 'No reason provided';
-  await closeTicketWithNotice(client, guildId, ticket, message.author, reason);
+  // A close tag in front of the reason (b!ticket close re Sorted): closeTags.js.
+  const { tag, rest: words } = takeCloseTag(guildId, rest);
+  const reason = words.join(' ') || 'No reason provided';
+  await closeTicketWithNotice(client, guildId, ticket, message.author, reason, { tag: tag?.label ?? null });
 }

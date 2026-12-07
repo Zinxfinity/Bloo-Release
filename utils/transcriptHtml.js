@@ -1,6 +1,7 @@
 // Ticket transcript rendering, HTML/CSS render of a closed ticket's message
 // log, copied verbatim from dashboard/server.js (self-contained template
 // with no external deps beyond plain JS string building).
+import { avatarUrl as cdnAvatar } from '../config/instance.js';
 
 export function displayCaseId(caseId) {
   if (!caseId) return caseId;
@@ -38,7 +39,7 @@ function renderTranscriptHTML(ticket, messages, options = {}) {
   const _fmtDay  = ms => new Date(ms).toLocaleDateString('en-GB',{weekday:'long',day:'numeric',month:'long',year:'numeric'});
 
   function _avUrl(id, hash) {
-    if (hash) return `https://fluxerusercontent.com/avatars/${id}/${hash}.webp?size=80`;
+    if (hash) return cdnAvatar(id, hash, 'webp', 80);
     return defaultAvatarUrl;
   }
 
@@ -206,7 +207,8 @@ function renderTranscriptHTML(ticket, messages, options = {}) {
   // ── ticket meta ───────────────────────────────────────────────────────────
   const caseId     = ticket?.case_id      ?? '—';
   const caseIdDisplay = displayCaseId(caseId);
-  const category = ticket?.option_label ?? 'General Support';
+  const category = String(ticket?.option_label ?? 'General Support').replace(/^[\s—–-]+/, '') || 'General Support';
+  const ticketTitle = ticket?.title ?? null; // set by staff, e.g. the bot a partner ticket is about
   const opener   = ticket?.username     ?? 'Unknown';
   const openerId = ticket?.user_id      ?? '';
   const status   = ticket?.status       ?? 'unknown';
@@ -214,6 +216,7 @@ function renderTranscriptHTML(ticket, messages, options = {}) {
   const closedAt = ticketMs?.closed_at  ? _fmtDate(ticketMs.closed_at) : null;
   const closeBy  = ticket?.closed_by    ?? null;
   const closeReason = ticket?.close_reason ?? null;
+  const closeTag = ticket?.close_tag ?? null; // Resolved, Duplicate... (closeTags.js)
   const msgCount = messages.length;
   const isClosed = status === 'closed';
 
@@ -229,7 +232,6 @@ function renderTranscriptHTML(ticket, messages, options = {}) {
 /* ═══════════════════════════════════════════════════════════
    Bloo Ticket Transcript
 ═══════════════════════════════════════════════════════════ */
-@import url('https://fonts.googleapis.com/css2?family=Noto+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap');
 
 :root {
   /* Fluxer UI colours */
@@ -255,7 +257,7 @@ function renderTranscriptHTML(ticket, messages, options = {}) {
   --dc-brand:        #5865f2;
   --dc-mention-bg:   rgba(88,101,242,.15);
   --dc-mention:      #c9cdfb;
-  --font: 'Noto Sans', 'gg sans', Whitney, 'Helvetica Neue', sans-serif;
+  --font: 'Noto Sans', 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', sans-serif;
 }
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 html, body { height: 100%; overflow: hidden; }
@@ -828,7 +830,7 @@ blockquote {
     <span class="ch-header-hash">🎫</span>
     <span class="ch-header-name">${_e(caseIdDisplay)}</span>
     <div class="ch-header-sep"></div>
-    <span class="ch-header-topic">${_e(category)} · Opened by ${_e(opener)}</span>
+    <span class="ch-header-topic">${_e(category)}${ticketTitle ? ` · ${_e(ticketTitle)}` : ''} · Opened by ${_e(opener)}</span>
     <div class="ch-header-right">
       <span class="status-pill ${isClosed?'pill-closed':'pill-open'}">${isClosed?'Closed':'Open'}</span>
       <span class="ch-header-btn" title="Members">👥</span>
@@ -844,7 +846,7 @@ blockquote {
       <div class="ch-intro-icon">🎫</div>
       <h2>#${_e(caseIdDisplay)}</h2>
       <p>This is the start of the <strong>#${_e(caseIdDisplay)}</strong> support ticket, <em>${_e(category)}</em><br>
-      Opened by <strong>${_e(opener)}</strong> on ${openedAt}${closedAt ? `. Closed ${closedAt}${closeReason&&closeReason!=='No reason provided'?`, ${_e(closeReason)}`:''}` : '.'}</p>
+      Opened by <strong>${_e(opener)}</strong> on ${openedAt}${closedAt ? `. Closed ${closedAt}${closeTag?` as <strong>${_e(closeTag)}</strong>`:''}${closeReason&&closeReason!=='No reason provided'?`, ${_e(closeReason)}`:''}` : '.'}</p>
     </div>
 
     ${messages.length === 0
@@ -884,10 +886,12 @@ blockquote {
     </div>
     <div class="info-row"><span class="info-key">Case ID</span><span class="info-val">${_e(caseIdDisplay)}</span></div>
     <div class="info-row"><span class="info-key">Category</span><span class="info-val">${_e(category)}</span></div>
+    ${ticketTitle ? `<div class="info-row"><span class="info-key">Title</span><span class="info-val">${_e(ticketTitle)}</span></div>` : ''}
     <div class="info-row"><span class="info-key">Status</span><span class="info-val">${_e(status)}</span></div>
     <div class="info-row"><span class="info-key">Opened</span><span class="info-val">${openedAt}</span></div>
     ${closedAt ? `<div class="info-row"><span class="info-key">Closed</span><span class="info-val">${closedAt}</span></div>` : ''}
     ${closeBy  ? `<div class="info-row"><span class="info-key">Closed By</span><span class="info-val">${_e(closeBy)}</span></div>` : ''}
+    ${closeTag ? `<div class="info-row"><span class="info-key">Closed as</span><span class="info-val">${_e(closeTag)}</span></div>` : ''}
     ${closeReason && closeReason !== 'No reason provided' ? `<div class="info-row"><span class="info-key">Reason</span><span class="info-val">${_e(closeReason)}</span></div>` : ''}
     <div class="info-row"><span class="info-key">Messages</span><span class="info-val">${msgCount}</span></div>
   </div>

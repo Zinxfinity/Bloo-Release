@@ -7,6 +7,7 @@
 //  !compliment @user       , compliment someone else
 // ============================================================
 
+import { memberDisplayName } from '../../utils/memberName.js';
 import { EmbedBuilder } from '@fluxerjs/core';
 import { COLORS } from '../../config/embeds.js';
 
@@ -41,6 +42,7 @@ export default {
   name: 'compliment',
   aliases: ['praise', 'wholesome'],
   description: 'Send a genuine compliment to someone.',
+  example: '{prefix}compliment\n{prefix}compliment @Sam',
   usage: '{prefix}compliment [@user]',
   category: 'fun',
 
@@ -48,16 +50,13 @@ export default {
 
   cooldown: 5,
 
-  async execute({ message, args }) {
+  async execute({ message, args, client }) {
     const targetId = parseUserId(args[0]) ?? message.author.id;
     const isSelf   = targetId === message.author.id;
     const compliment = COMPLIMENTS[Math.floor(Math.random() * COMPLIMENTS.length)];
 
-    let displayName = `<@${targetId}>`;
-    try {
-      const member = message.guild?.members?.cache?.get(targetId);
-      displayName  = member ? member.displayName : `<@${targetId}>`;
-    } catch { /* fine */ }
+    // A name, not a mention: it goes in the embed title.
+    const displayName = isSelf ? '' : await memberDisplayName(client, message.guildId, targetId);
 
     const embed = new EmbedBuilder()
       .setColor(0xF4A7B9) // soft pink, wholesome

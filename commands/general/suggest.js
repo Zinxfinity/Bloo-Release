@@ -29,6 +29,7 @@ export default {
   name: 'suggest',
   aliases: ['suggestion', 'idea'],
   description: 'Send an idea for Bloo to the team. Members vote on it in the support server.',
+  example: '{prefix}suggest Add a birthday reminder command',
   usage: '{prefix}suggest <your idea>',
   requiredPermission: null,
   cooldown: 0, // submissions have their own, below; owner subcommands have none

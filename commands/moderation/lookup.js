@@ -14,6 +14,7 @@ import { getActiveWarnings, getAllWarnings }  from '../../handlers/warnSystem.js
 import { getOpenTicketByUser, getTicketsByUser } from '../../handlers/ticketSystem/index.js';
 import { Permissions } from '../../config/guildPermissions.js';
 import { unixSeconds } from '../../utils/format.js';
+import { avatarUrl as cdnAvatar } from '../../config/instance.js';
 
 function parseUserId(arg) {
   if (!arg) return null;
@@ -45,6 +46,7 @@ export default {
   name: 'lookup',
   aliases: ['lu'],
   description: 'See everything about a member at once: bans, warnings, tickets and whether they\'re staff.',
+  example: '{prefix}lookup @Sam',
   usage: '{prefix}lookup @user',
   category: 'moderation',
 
@@ -80,7 +82,7 @@ export default {
     const username    = user?.username ?? targetId;
     const avatarHash  = user?.avatar;
     const avatarURL   = avatarHash
-      ? `https://fluxerusercontent.com/avatars/${targetId}/${avatarHash}.png?size=256`
+      ? cdnAvatar(targetId, avatarHash, 'png', 256)
       : null;
 
     const rankLabel = (await isStaff(client, guildId, targetId)) ? 'Staff' : 'None';

@@ -17,6 +17,7 @@ export default {
   name: 'info',
   aliases: ['about', 'botinfo'],
   description: 'See Bloo\'s version and how it\'s running.',
+  example: '{prefix}info',
   usage: '{prefix}info',
   category: 'utility',
 

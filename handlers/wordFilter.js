@@ -99,6 +99,13 @@ function invalidateCache(guildId) {
 }
 
 // ─── Config ───────────────────────────────────────────────────────────────────
+// Yes or no, with no log, strike or punishment. For text that has to stay
+// anonymous (confessions), where the normal filter's log would name the author.
+export function hasFilteredWord(guildId, text) {
+  if (!getWordFilterConfig(guildId)?.enabled) return false;
+  return !!getPattern(guildId)?.test(text);
+}
+
 export function getWordFilterConfig(guildId) {
   stmts.ensureConfig.run(guildId);
   return stmts.getConfig.get(guildId);
@@ -187,7 +194,7 @@ export async function runWordFilter(client, message, guildIdOverride, { edited =
     await client.rest.post(`/channels/${channelId}/messages`, {
       body: {
         content: `⚠️ <@${userId}>, your message was removed because it contained a blocked word.`,
-        allowed_mentions: { parse: [], users: [userId] },
+        allowed_mentions: { users: [userId] }, // no `parse`: Fluxer refuses it alongside `users`
       },
     }).catch(() => {});
   }

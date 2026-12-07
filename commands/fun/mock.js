@@ -28,6 +28,7 @@ export default {
   name: 'mock',
   aliases: ['spongebob', 'mocktext'],
   description: 'Turn text, or someone\'s last message, into SpOnGeBoB mOcKiNg text.',
+  example: '{prefix}mock this is totally fine\n{prefix}mock @Sam',
   usage: '{prefix}mock <text or @user>',
   category: 'fun',
 

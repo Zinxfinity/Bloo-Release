@@ -143,8 +143,14 @@ export async function handleTicketReaction(client, reaction, userId, guildId, ch
       const user = await client.users.fetch(userId);
       const dm    = await user.createDM();
       const channelHint = result.existing?.channel_id ? ` <#${result.existing.channel_id}>` : '';
-      const categoryHint = matched?.label ? ` ${matched.label}` : '';
-      await dm.send({ content: `You already have an open${categoryHint} ticket${channelHint}, close it before opening another one.` });
+      // With b!ticket limit one the open ticket can be a different type from
+      // the one just clicked, so name the one they actually have.
+      const openLabel = result.existing?.option_label ?? matched?.label;
+      const categoryHint = openLabel ? ` ${openLabel}` : '';
+      const tail = result.existing?.option_label && result.existing.option_label !== matched?.label
+        ? `. This server allows one ticket at a time, so close it before opening a ${matched.label} ticket.`
+        : ', close it before opening another one.';
+      await dm.send({ content: `You already have an open${categoryHint} ticket${channelHint}${tail}` });
     } catch { /* DMs may be closed */ }
   }
   return true;

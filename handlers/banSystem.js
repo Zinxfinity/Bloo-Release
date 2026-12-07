@@ -340,8 +340,10 @@ export function resolveApproval(approvalId, status, resolvedBy) {
 // with a short timeout so a slow DM never holds up the ban itself.
 async function sendBanNotice(rest, guildId, targetId, reason, durationS = null) {
   const work = (async () => {
-    const { getAppealConfig } = await import('./appealSystem.js');
+    const { getAppealConfig, forgetBanLookup } = await import('./appealSystem.js');
     const appeals = getAppealConfig(guildId);
+    // A lookup cached before this ban would hide it from `appeal` for 10 minutes.
+    forgetBanLookup(targetId);
     const guild = await rest.get(`/guilds/${guildId}`).catch(() => null);
     const name = guild?.name ?? 'a server';
     // Approved bans carry "Approved (req by <staff>): " in the audit reason;
@@ -355,9 +357,25 @@ async function sendBanNotice(rest, guildId, targetId, reason, durationS = null) 
         `-# You can appeal once every ${appeals.cooldown_days} day${appeals.cooldown_days === 1 ? '' : 's'}.`);
     }
     const dm = await rest.post('/users/@me/channels', { body: { recipient_id: targetId } });
-    if (dm?.id) await rest.post(`/channels/${dm.id}/messages`, { body: { embeds: [{ color: 0xED4245, title: '🔨  Banned', description: lines.join('\n') }] } });
-  })().catch(() => {});
+    if (!dm?.id) return null;
+    const sent = await rest.post(`/channels/${dm.id}/messages`, { body: { embeds: [{ color: 0xED4245, title: '🔨  Banned', description: lines.join('\n') }] } });
+    return sent?.id ? { channelId: dm.id, messageId: sent.id } : null;
+  })().catch(() => null);
   await Promise.race([work, new Promise(r => setTimeout(r, 4000))]);
+  // Wrapped so the caller doesn't wait for a slow DM; `notice` resolves to
+  // the sent message (or null) whenever it lands.
+  return { notice: work };
+}
+
+// The ban notice goes out first, so if Fluxer then refuses the ban (a role
+// above Bloo's, missing Ban Members, a server owner) the member was told
+// they're banned when they aren't, and `appeal` and `!unban` both find no
+// ban. Take the notice back. A notice still sending when the ban fails is
+// taken back once it lands.
+function retractBanNotice(rest, notice) {
+  Promise.resolve(notice).then(n => {
+    if (n?.channelId) return rest.delete(`/channels/${n.channelId}/messages/${n.messageId}`);
+  }).catch(() => {});
 }
 
 // actionType 'temp' needs durationS: it bans, then schedules the unban.
@@ -366,14 +384,21 @@ export async function performBanAction(rest, guildId, targetId, reason, actionTy
   const qs = reason ? `?reason=${encodeURIComponent(String(reason).slice(0, 512))}` : '';
   // Real bans only: a softban is a message purge (they can rejoin), and a
   // mass ban would mean hundreds of DMs at once.
-  if (actionType !== 'soft' && actionType !== 'mass') await sendBanNotice(rest, guildId, targetId, reason, actionType === 'temp' ? durationS : null);
+  const sent = (actionType !== 'soft' && actionType !== 'mass')
+    ? await sendBanNotice(rest, guildId, targetId, reason, actionType === 'temp' ? durationS : null)
+    : null;
   if (actionType === 'soft') {
     await rest.put(`/guilds/${guildId}/bans/${targetId}${qs}`, { body: { delete_message_seconds: 604800 } });
     await rest.delete(`/guilds/${guildId}/bans/${targetId}`);
     return { action: 'Softban', countsTowardLimit: false };
   }
   const days = (actionType === 'hard' || actionType === 'mass') ? 0 : (deleteDays ?? 1);
-  await rest.put(`/guilds/${guildId}/bans/${targetId}${qs}`, { body: { delete_message_seconds: days * 86400 } });
+  try {
+    await rest.put(`/guilds/${guildId}/bans/${targetId}${qs}`, { body: { delete_message_seconds: days * 86400 } });
+  } catch (err) {
+    if (sent) retractBanNotice(rest, sent.notice);
+    throw err;
+  }
   clearPendingTempbans(guildId, targetId);
   if (actionType === 'temp') {
     addTempban(guildId, targetId, durationS, reason);

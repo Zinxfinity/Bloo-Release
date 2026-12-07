@@ -5,6 +5,7 @@ import { isBotOwner, isRealOwner, getMemberPermissionBitsLive } from '../../hand
 import { Permissions } from '../../config/guildPermissions.js';
 import { isEconomyAdmin, isEconomyReleased, economyEnabled } from '../../config/features.js';
 import { isBetaTester } from '../../handlers/betaTesters.js';
+import { betaCommandOpen } from '../../handlers/devExempt.js'; // dev-exempt
 
 const PERM_NAMES = new Map([
   [Permissions.KICK_MEMBERS,     'Kick Members'],
@@ -39,11 +40,11 @@ function getRequiresLabel(cmd) {
 
 // Whether the caller can see a command in the help overview, not part of
 // access control itself (commandHandler.js's Gate 3 is the real gate).
-function canSeeCommand(cmd, { isBotOwnerUser, isOwnerUser, bits, economyVisible, betaTester }) {
+function canSeeCommand(cmd, { userId, isBotOwnerUser, isOwnerUser, bits, economyVisible, betaTester }) {
   if (isBotOwnerUser) return true;
   if (cmd.category === 'debug') return false;
   if (cmd.hidden) return false;
-  if (cmd.beta && !betaTester) return false;
+  if (cmd.beta && !betaTester && !betaCommandOpen(userId, cmd.name)) return false; // dev-exempt: was `if (cmd.beta && !betaTester) return false;`
   // Economy is gated behind the same release toggle commandHandler.js's
   // Gate 4 already enforces at execution time. Previously this listed every
   // economy command for everyone regardless of release state, so a regular
@@ -95,6 +96,7 @@ export default {
   name: 'help',
   aliases: ['h', 'commands'],
   description: 'Show all commands, a specific category, or details on one command.',
+  example: '{prefix}help\n{prefix}help ban\n{prefix}help moderation',
   usage: '{prefix}help [command|category] [page]',
   requiredPermission: null,
 
@@ -109,7 +111,7 @@ export default {
     const economyVisible = economyEnabled() && (isBotOwnerUser || await isEconomyReleased() || await isEconomyAdmin(userId)
       || !!await (await import('../../handlers/economy/betaTest.js').catch(() => null))?.hasBetaAccess(userId)); // ECONOMY-BETA: drop this line at launch
     const betaTester     = isBotOwnerUser || await isBetaTester(userId);
-    const access         = { isBotOwnerUser, isOwnerUser, bits, economyVisible, betaTester };
+    const access         = { userId, isBotOwnerUser, isOwnerUser, bits, economyVisible, betaTester };
 
     // Separate query from optional page number
     // Supports: b!help moderation, b!help moderation 2, b!help ban

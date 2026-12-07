@@ -83,6 +83,7 @@ export default {
   name: 'botchannels',
   aliases: ['botchannel', 'commandchannels', 'cmdchannels'],
   description: 'Choose which channels commands work in. Staff can use commands anywhere.',
+  example: '{prefix}botchannels enable #bot-commands\n{prefix}botchannels disable #bot-commands\n{prefix}botchannels check\n{prefix}botchannels status',
   usage: '{prefix}botchannels <enable | disable | clear | check | status> [#channel]',
   category: 'utility',
 

@@ -36,6 +36,10 @@ const BASE    = 'https://fluxerlist.com/api';
 // reset time it gives instead of failing (and logging) every 30 minutes.
 let lastReported = null;
 let pausedUntil  = 0;
+// At most one post an hour: FluxerList allows 3,000 requests per 30 days
+// across every endpoint, shared with the vote checks in votes.js.
+let lastPostAt   = 0;
+const MIN_GAP_MS = 60 * 60_000;
 
 async function postServerCount(client) {
   const apiKey = process.env.FLUXERLIST_API_KEY;
@@ -43,7 +47,8 @@ async function postServerCount(client) {
   if (!apiKey || !botId) return; // silently skip, not configured
 
   const serverCount = client?.guilds?.cache?.size ?? 0;
-  if (Date.now() < pausedUntil || serverCount === lastReported) return;
+  if (Date.now() < pausedUntil || serverCount === lastReported || Date.now() - lastPostAt < MIN_GAP_MS) return;
+  lastPostAt = Date.now();
 
   try {
     const res = await fetch(`${BASE}/bots/${botId}/stats`, {
