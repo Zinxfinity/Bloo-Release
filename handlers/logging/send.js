@@ -11,6 +11,7 @@ import {
   forumPost, setForumPost, clearForumPost, isIgnoredChannel,
 } from './settings.js';
 import { renderEntry } from './render.js';
+import { channelScope } from '../../utils/messageScope.js';
 
 const FORUM_TYPES = new Set([15, 16]);
 
@@ -107,7 +108,8 @@ export async function postLog(client, guildId, kind, entry, { where = null, forc
   const k = KIND[kind];
   if (!k || !guildId) return false;
   if (!force && !kindOn(guildId, kind)) return false;
-  if (where && isIgnoredChannel(guildId, where)) return false;
+  // A thread or forum post counts as its parent channel for the ignore list.
+  if (where && channelScope(client, where).some(id => isIgnoredChannel(guildId, id))) return false;
   const destId = destinationFor(guildId, k.group);
   if (!destId) return false;
   if (!allowed(guildId, k.group)) return false;

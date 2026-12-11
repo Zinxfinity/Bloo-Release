@@ -77,7 +77,7 @@ export default {
     }
     await resilience.runCritical('wordFilter.runOnName', () => {
       const name = member.displayName ?? member.nickname ?? member.user?.username ?? '';
-      return _runWordFilter(client, guildId, member.user?.id ?? member.id, name);
+      return _runWordFilter(client, guildId, member.user?.id ?? member.id, name, member);
     });
 
     // ── Welcome message + autorole (light) ───────────────────────────────────

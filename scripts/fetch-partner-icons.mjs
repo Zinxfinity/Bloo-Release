@@ -18,7 +18,7 @@ import { fileURLToPath } from 'url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const OUT = join(ROOT, 'website', 'assets', 'partners');
-const API = 'https://api.fluxer.app';
+const API = 'https://fluxer.com/api';
 const CDN = 'https://fluxerusercontent.com';
 const SIZE = 128; // shown at 48px, so this covers 2x screens
 

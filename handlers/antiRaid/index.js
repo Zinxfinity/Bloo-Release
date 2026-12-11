@@ -119,6 +119,22 @@ async function enforceAccountAge(client, guildId, userId, member, config) {
   const action = config.action === 'ban' ? 'ban' : 'kick';
   const reason = `Anti-raid: account is ${ageDays.toFixed(1)} day(s) old, minimum is ${minDays}`;
 
+  // A punishment counter linked to Raid Mode decides instead (for example
+  // kick the first time, ban if they keep coming back).
+  const { reportOffence } = await import('../punishments.js');
+  const ladder = await reportOffence(client, {
+    guildId, userId, username: member.user?.username, member, source: 'raidmode', reason,
+  }).catch(() => null);
+  if (ladder?.handled) {
+    const removed = ladder.results.some(r => r.removed);
+    if (config.log_channel_id) {
+      await client.rest.post(`/channels/${config.log_channel_id}/messages`, {
+        body: { content: `🛡️ Raid Mode: <@${userId}> (${member.user?.username ?? userId}), account ${ageDays.toFixed(1)} day(s) old, went to the punishment counter${removed ? ' and was removed' : ''}.`, allowed_mentions: { parse: [] } },
+      }).catch(() => {});
+    }
+    return removed;
+  }
+
   // DM first, while we still share a server with them.
   try {
     const dm = await client.rest.post('/users/@me/channels', { body: { recipient_id: userId } });

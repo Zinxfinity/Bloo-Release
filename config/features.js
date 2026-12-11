@@ -16,6 +16,11 @@ import { existsSync } from 'fs';
 
 const ECONOMY_CODE = existsSync(new URL('../handlers/economy/economyAdmins.js', import.meta.url));
 
+// release-production never has the economy's code, so this also says which
+// build is running. Unreleased features use it to stay shut in self-hosted
+// copies, where the person hosting is the bot owner.
+export const RELEASE_BUILD = !ECONOMY_CODE;
+
 export function economyEnabled() {
   return ECONOMY_CODE && process.env.ECONOMY_ENABLED !== 'false';
 }

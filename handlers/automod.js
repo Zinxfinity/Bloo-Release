@@ -2,6 +2,7 @@ import db from '../db.js';
 import { isStaff } from './staffSystem.js';
 import logger from '../utils/logger.js';
 import { inviteHosts } from '../config/instance.js';
+import { checkedText, deleteMessage } from '../utils/messageScope.js';
 
 // fluxer.gg and discord.gg, plus a self-hosted instance's own invite host.
 let _inviteRe = null;
@@ -90,12 +91,13 @@ export async function runAutomod(client, message, { edited = false } = {}) {
   const config = getAutomodConfig(guildId);
   if (!config?.enabled) return false;
 
-  const content = message.content ?? '';
+  // A forward's text counts too (utils/messageScope.js).
+  const content = checkedText(message);
 
   // ── Mention spam ─────────────────────────────────────────────────────────
   const mentionCount = (message.mentions?.length ?? 0) + (message.mentionRoles?.length ?? 0);
   if (mentionCount >= config.mention_threshold) {
-    await applyAction(client, message, config.mention_action, 'Mention spam');
+    await applyAction(client, message, config.mention_action, 'Mention spam', 'automod:mention');
     return true;
   }
 
@@ -110,7 +112,7 @@ export async function runAutomod(client, message, { edited = false } = {}) {
 
   if (recent.length >= config.spam_threshold) {
     spamTracker.get(guildId).set(userId, []); // reset after trigger
-    await applyAction(client, message, config.spam_action, 'Message spam');
+    await applyAction(client, message, config.spam_action, 'Message spam', 'automod:spam');
     return true;
   }
   }
@@ -122,7 +124,7 @@ export async function runAutomod(client, message, { edited = false } = {}) {
   const emojiCount = (content.match(/\p{Extended_Pictographic}/gu)?.length ?? 0)
                    + (content.match(/<a?:\w+:\d+>/g)?.length ?? 0);
   if (emojiCount >= config.emoji_threshold) {
-    await applyAction(client, message, config.emoji_action, 'Emoji spam');
+    await applyAction(client, message, config.emoji_action, 'Emoji spam', 'automod:emoji');
     return true;
   }
 
@@ -132,32 +134,39 @@ export async function runAutomod(client, message, { edited = false } = {}) {
     const caps     = content.replace(/[^A-Z]/g, '');
     const capsPct  = letters.length > 0 ? (caps.length / letters.length) * 100 : 0;
     if (capsPct >= config.caps_threshold) {
-      await applyAction(client, message, config.caps_action, 'Caps spam');
+      await applyAction(client, message, config.caps_action, 'Caps spam', 'automod:caps');
       return true;
     }
   }
 
   // ── Invite links ──────────────────────────────────────────────────────────
   if (inviteRegex().test(content)) {
-    if (config.invite_action === 'delete') {
-      try { await message.delete(); } catch { /* best effort */ }
-      return true;
-    }
-    await applyAction(client, message, config.invite_action, 'Invite link');
+    await applyAction(client, message, config.invite_action, 'Invite link', 'automod:invite');
     return true;
   }
 
   return false;
 }
 
-async function applyAction(client, message, action, reason) {
-  try { await message.delete(); } catch { /* best effort */ }
-
-  if (!action || action === 'delete') return;
+// source: the punishment system's id for this rule (config/punishSources.js).
+// When the server points that source at a counter, the counter decides the
+// punishment and the rule's own action is skipped; the message is still
+// deleted here either way.
+async function applyAction(client, message, action, reason, source) {
+  try { await deleteMessage(client, message); } catch { /* best effort */ }
 
   const guildId = message.guildId;
   const userId  = message.author?.id;
   if (!guildId || !userId) return;
+
+  const { reportOffence } = await import('./punishments.js');
+  const ladder = await reportOffence(client, {
+    guildId, userId, username: message.author?.username, member: message.member,
+    source, reason: `Automod: ${reason}`, channelId: message.channelId, isBot: !!message.author?.bot,
+  }).catch(err => { logger.warn(`[AUTOMOD] Punishment counter failed for ${userId} in ${guildId}:`, err.message); return null; });
+  if (ladder?.handled) return;
+
+  if (!action || action === 'delete') return;
 
   // Every automod punishment is a real moderation case (it used to leave no
   // record at all), and warns/bans go through the same paths as the commands.

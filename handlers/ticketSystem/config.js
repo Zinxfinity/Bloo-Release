@@ -34,6 +34,23 @@ export function getTicketOptions(guildId) {
   return stmts.getOptions.all(guildId);
 }
 
+// Which ticket type the start of `words` names: a label (several words,
+// longest first, so "Bug Report" wins over "Bug"), then a keyword or emoji
+// on the first word. Returns { option, used } (used = words consumed), or
+// null. Used by b!ticket open.
+export function matchTicketOptionPrefix(options, words) {
+  const lower = words.map(w => String(w).toLowerCase());
+  for (let n = Math.min(lower.length, 6); n >= 1; n--) {
+    const phrase = lower.slice(0, n).join(' ');
+    const hit = options.find(o => String(o.label ?? '').toLowerCase().replace(/^[\s—–-]+/, '') === phrase);
+    if (hit) return { option: hit, used: n };
+  }
+  const first = lower[0];
+  if (!first) return null;
+  const hit = options.find(o => normalizeKeyword(o.keyword, o.label) === first || o.emoji === words[0]);
+  return hit ? { option: hit, used: 1 } : null;
+}
+
 export function addTicketOption(guildId, emoji, label, openingMessage, keyword) {
   stmts.addOption.run(guildId, emoji, label, openingMessage ?? null, normalizeKeyword(keyword, label), guildId);
 }

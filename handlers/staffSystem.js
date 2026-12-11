@@ -52,6 +52,10 @@ function fetchMemberCached(client, guildId, userId) {
   return data;
 }
 
+// The member record, from the same 30s cache. For callers that need roles
+// (exempt roles) where the event didn't carry the member, like an edit.
+export const cachedMember = (client, guildId, userId) => fetchMemberCached(client, guildId, userId);
+
 export async function getMemberPermissionBitsLive(client, guildId, userId) {
   if (!guildId || !userId || !client) return 0n;
   try {

@@ -259,4 +259,5 @@ export const SUB_PERMISSIONS = {
   banconfig:   { parent: 'ban', usage: 'ban config',   what: 'Change ban approval, limits and the ban log',   default: Permissions.BAN_MEMBERS },
   banoverride: { parent: 'ban', usage: 'ban override', what: 'Let someone skip the ban limit and approval',  default: Permissions.BAN_MEMBERS },
   banunlock:   { parent: 'ban', usage: 'ban unlock',   what: 'Lift a ban-limit lockout',                      default: Permissions.BAN_MEMBERS },
+  ticketopen:  { parent: 'ticket', usage: 'ticket open', what: 'Open a ticket for a member',                  default: Permissions.KICK_MEMBERS },
 };

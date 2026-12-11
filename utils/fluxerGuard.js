@@ -34,7 +34,7 @@
 import { readFileSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { apiHosts, isCustomInstance, INSTANCE_ORIGIN } from '../config/instance.js';
+import { isApiUrl, isCustomInstance, INSTANCE_ORIGIN } from '../config/instance.js';
 
 // Shared by every Bloo process on this machine talking to the same instance
 // (Fluxer limits by IP). Another instance has its own limits, so its own file.
@@ -64,9 +64,6 @@ const BUSY_CHANNEL    = 50;
 const GET_CACHE_MS    = 15_000;
 const STATS_EVERY_MS  = 15 * 60_000;
 
-// Read on each request: a self-hosted instance's hosts are only known once
-// index.js has loaded its discovery document.
-const API_HOSTS = { has: (h) => apiHosts().has(String(h).toLowerCase()) };
 
 let label = `pid ${process.pid}`;
 const inflight = new Map(); // AbortController -> route key, cancelled when its route is paused
@@ -118,6 +115,7 @@ export function routeKey(method, path) {
   const p = String(path)
     .replace(/^https?:\/\/[^/]+/, '')
     .split('?')[0]
+    .replace(/^\/api(?=\/)/, '') // fluxer.com/api/...
     .replace(/^\/v\d+(?=\/)/, '')
     .replace(/\/webhooks\/\d+\/[^/]+/, '/webhooks/:id/:token')
     // Every emoji is one route: counting each separately split the log and
@@ -351,7 +349,7 @@ export function installRestGuard(client, name) {
 // ── Our own fetch() calls ───────────────────────────────────────────────────
 
 const getCache = new Map(); // `${auth}|${url}` -> { at, status, headers, body }
-const CACHEABLE = /^\/(?:v\d+\/)?guilds\/\d+(?:\/(?:roles|channels))?$/;
+const CACHEABLE = /^\/(?:api\/)?(?:v\d+\/)?guilds\/\d+(?:\/(?:roles|channels))?$/;
 
 function pausedResponse(ms, key) {
   const secs = Math.ceil(ms / 1000);
@@ -382,7 +380,8 @@ export function installFetchGuard(name) {
     const url = typeof input === 'string' ? input : (input?.url ?? String(input));
     let parsed;
     try { parsed = new URL(url); } catch { return realFetch(input, init); }
-    if (!API_HOSTS.has(parsed.host)) return realFetch(input, init);
+    // Host and path: fluxer.com is the web app too, only fluxer.com/api is the API.
+    if (!isApiUrl(parsed)) return realFetch(input, init);
 
     const method = String(init.method ?? input?.method ?? 'GET').toUpperCase();
     const key = routeKey(method, url);

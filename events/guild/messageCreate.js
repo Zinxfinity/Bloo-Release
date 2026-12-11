@@ -1,6 +1,7 @@
 import { Events } from '@fluxerjs/core';
 import { handleMessage } from '../../handlers/commandHandler.js';
 import * as resilience from '../../handlers/resilience.js';
+import { hasBody } from '../../utils/messageScope.js';
 
 // Lazy imports, handlers loaded on first use to avoid circular deps at boot
 let _handleXpMessage  = null;
@@ -120,7 +121,7 @@ export default {
 
     // ── Ticket transcript capture (light, part of ticketSystem, not the
     // hot path itself) ─────────────────────────────────────────────────────
-    // Deliberately ahead of the `!message.content` bail below: an
+    // Deliberately ahead of the hasBody bail below: an
     // image/attachment-only message (no text) is exactly the kind of thing
     // that shows up in a ticket and still needs to end up in the transcript,
     // not just text messages.
@@ -130,14 +131,12 @@ export default {
     }
     await resilience.runLight('ticketSystem.captureMessage', () => _captureMessage(message));
 
-    if (!message.content)     return;
-
-    // ── XP (light) ──────────────────────────────────────────────────────────
-    if (!_handleXpMessage) {
-      const mod = await import('../../handlers/xpSystem.js').catch(() => null);
-      _handleXpMessage = mod?.handleXpMessage ?? (() => {});
-    }
-    await resilience.runLight('xp.handleMessage', () => _handleXpMessage(client, message));
+    // Text, a forward or attachments all go on to the log and the filters.
+    // A picture-only message used to stop here, so image spam never counted
+    // towards automod's message spam and never reached the message log, and a
+    // forward (its text lives in messageSnapshots) skipped every filter.
+    if (!hasBody(message)) return;
+    const hasText = !!message.content;
 
     // ── Analytics (light) ────────────────────────────────────────────────────
     if (!_recordActivity) {
@@ -195,12 +194,24 @@ export default {
     }
     if (await resilience.runCritical('safeword.run', () => _runSafeword(client, message), { fallback: false })) return;
 
+    // ── XP (light) ──────────────────────────────────────────────────────────
+    // After the filters: a message automod, the word filter or link
+    // enforcement removed used to earn XP (and could level someone up) first.
+    if (!_handleXpMessage) {
+      const mod = await import('../../handlers/xpSystem.js').catch(() => null);
+      _handleXpMessage = mod?.handleXpMessage ?? (() => {});
+    }
+    if (hasText) await resilience.runLight('xp.handleMessage', () => _handleXpMessage(client, message));
+
     // ── Link Auditor (light) ──────────────────────────────────────────────
     if (!_auditLinks) {
       const mod = await import('../../handlers/linkAuditor.js').catch(() => null);
       _auditLinks = mod?.auditMessage ?? (() => {});
     }
     await resilience.runLight('linkAuditor.auditMessage', () => _auditLinks(client, message));
+
+    // Heists and commands are typed.
+    if (!hasText) return;
 
     // ── Heist input (light) ──────────────────────────────────────────────
     // "join face", "go", "2" and the like, typed where a heist is running.

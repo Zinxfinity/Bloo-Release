@@ -1,5 +1,5 @@
 import db from '../db.js';
-import { getMemberRoleIds } from '../config/guildPermissions.js';
+import { getMemberRoleIds, isAnyStaffPermission } from '../config/guildPermissions.js';
 import { getTrackedMember } from './memberTracking.js';
 import logger from '../utils/logger.js';
 
@@ -61,7 +61,7 @@ const stmts = {
     ON CONFLICT (guild_id, user_id) DO UPDATE SET role_ids = excluded.role_ids, captured_at = excluded.captured_at
   `),
   setSnapshotRoles: db.prepare(`UPDATE role_persist_snapshots SET role_ids = ? WHERE guild_id = ? AND user_id = ?`),
-  getSnapshot:  db.prepare(`SELECT role_ids FROM role_persist_snapshots WHERE guild_id = ? AND user_id = ?`),
+  getSnapshot:  db.prepare(`SELECT role_ids, added_by FROM role_persist_snapshots WHERE guild_id = ? AND user_id = ?`),
   deleteSnapshot: db.prepare(`DELETE FROM role_persist_snapshots WHERE guild_id = ? AND user_id = ?`),
   listSnapshots: db.prepare(`SELECT user_id, role_ids FROM role_persist_snapshots WHERE guild_id = ?`),
   listRuleRoleIds: db.prepare(`SELECT role_id FROM role_persist_rules WHERE guild_id = ?`),
@@ -158,10 +158,25 @@ export async function restoreRoles(client, member) {
   }
 
   const posMap        = new Map(liveRoles.map(r => [r.id, r.position ?? 0]));
+  const byId          = new Map(liveRoles.map(r => [r.id, r]));
   const botHighestPos = (botMember.roles ?? []).reduce((max, id) => Math.max(max, posMap.get(id) ?? 0), 0);
+  // Roles a server asked for by name (a role rule, or a manual pin with
+  // b!rolepersist add) come back whatever they are. Roles captured only by
+  // the catch-all toggle don't come back when they carry staff permissions
+  // or belong to an app: someone kicked from the staff team used to get
+  // their staff role back just by rejoining.
+  const asked = new Set(stmts.listRuleRoleIds.all(guildId).map(r => r.role_id));
+  const pinned = !!snapshot.added_by;
+  const permsOf = r => { try { return BigInt(r?.permissions ?? 0); } catch { return 0n; } };
   const remaining = [];
   for (const roleId of roleIds) {
     if (!posMap.has(roleId)) continue;                              // role deleted, drop it
+    const role = byId.get(roleId);
+    if (role?.managed) continue;                                    // an app's role, can't be given
+    if (!pinned && !asked.has(roleId) && isAnyStaffPermission(permsOf(role))) {
+      logger.info(`[ROLEPERSIST] Not restoring staff role ${roleId} to ${userId} in ${guildId}`);
+      continue;
+    }
     if (posMap.get(roleId) >= botHighestPos) { remaining.push(roleId); continue; } // above the bot, retry after a hierarchy fix
     try {
       await client.rest.put(`/guilds/${guildId}/members/${userId}/roles/${roleId}`);

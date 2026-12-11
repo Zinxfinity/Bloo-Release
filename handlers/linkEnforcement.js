@@ -4,6 +4,7 @@ import db from '../db.js';
 import { isStaff } from './staffSystem.js';
 import { getConfig as getScanConfig, joinList } from './linkScanner.js';
 import { createApprovalRequest, setApprovalMessage } from './banSystem.js';
+import { inChannelList, checkedText, deleteMessage } from '../utils/messageScope.js';
 
 // ─── Schema ───────────────────────────────────────────────────────────────────
 // link_scanner_config and link_blacklist are NOT this file's tables, that
@@ -156,6 +157,16 @@ function snowflakeToMs(id) {
   return Number(BigInt(id) >> 22n) + 1420070400000;
 }
 
+// The in-channel notice, at most once per 10 seconds per member.
+const lastNotice = new Map();
+function noticeDue(guildId, userId) {
+  const key = `${guildId}:${userId}`, now = Date.now();
+  if (now - (lastNotice.get(key) ?? 0) < 10_000) return false;
+  lastNotice.set(key, now);
+  if (lastNotice.size > 5000) lastNotice.delete(lastNotice.keys().next().value);
+  return true;
+}
+
 const MAX_TIMEOUT_MIN = 40320; // 28 days, the platform's hard cap on a single timeout
 
 async function applyEnforcementAction(client, guildId, userId, action, durationMin, reason) {
@@ -251,12 +262,21 @@ async function createLinkApproval(client, guildId, config, userId, userTag, doma
 
 // Returns true when the message was removed, so later handlers (the link
 // auditor) don't repost a link this just blocked.
+// Reports a blocked link to the punishment system (source 'links').
+async function reportLink(client, message, reason) {
+  const { reportOffence } = await import('./punishments.js');
+  return reportOffence(client, {
+    guildId: message.guildId, userId: message.author?.id, username: message.author?.username, member: message.member,
+    source: 'links', reason, channelId: message.channelId, isBot: !!message.author?.bot,
+  }).catch(() => null);
+}
+
 export async function enforceLink(client, message) {
   const guildId = message.guildId;
   const userId  = message.author?.id;
   if (!guildId || !userId) return false;
 
-  const content = message.content ?? '';
+  const content = checkedText(message); // a forward's links count too
   if (!HAS_URL.test(content)) return false;
 
   if (await isStaff(client, guildId, userId)) return false;
@@ -272,9 +292,10 @@ export async function enforceLink(client, message) {
   // whitelist blocks everything. Separate from the mode-based enforcement
   // below, both can be active at once.
   const scanConfig = getScanConfig(guildId);
+  const exemptChannels = scanConfig ? joinList(scanConfig.channel_whitelist) : [];
+  const exemptHere = inChannelList(client, message.channelId, exemptChannels); // threads count as their parent
   if (scanConfig) {
-    const exemptChannels = joinList(scanConfig.channel_whitelist);
-    if (!exemptChannels.includes(message.channelId)) {
+    if (!exemptHere) {
       const blacklist = joinList(scanConfig.domain_blacklist);
       const whitelist = joinList(scanConfig.domain_whitelist);
 
@@ -282,7 +303,8 @@ export async function enforceLink(client, message) {
       const notWhitelisted = scanConfig.enabled && domains.find(d => !whitelist.some(e => entryMatches(e, d, content)));
 
       if (blacklisted || notWhitelisted) {
-        try { await message.delete(); } catch { /* best effort */ }
+        try { await deleteMessage(client, message); } catch { /* best effort */ }
+        await reportLink(client, message, `Link blocked: ${blacklisted || notWhitelisted}`);
         return true;
       }
     }
@@ -293,9 +315,23 @@ export async function enforceLink(client, message) {
   const config = getLinkEnforcementConfig(guildId);
   if (!config?.enabled) return false;
 
-  const domain = domains[0];
+  // The b!links exempt channels and allowed domains apply here too. They
+  // used to only apply to the allowlist mode above, so turning enforcement
+  // on removed links the server had allowed, in channels it had exempted.
+  if (exemptHere) return false;
+  const allowed = scanConfig ? joinList(scanConfig.domain_whitelist) : [];
+  const domain = domains.find(d => !allowed.some(e => entryMatches(e, d, content)));
+  if (!domain) return false;
 
-  try { await message.delete(); } catch { /* best effort */ }
+  try { await deleteMessage(client, message); } catch { /* best effort */ }
+
+  // A punishment counter linked to link enforcement decides instead of the
+  // mode's own action (strike counts, severity, age gate, approval).
+  if ((await reportLink(client, message, `Link enforcement: posted ${domain}`))?.handled) {
+    await sendViolationDm(client, message.member ?? { user: message.author }, config, domain, message.channel?.name);
+    await sendStaffAlert(client, config, guildId, userId, domain, config.mode, 'punishment counter').catch(() => {});
+    return true;
+  }
 
   let action = 'delete', durationMin = 0;
 
@@ -347,7 +383,7 @@ export async function enforceLink(client, message) {
 
   // Shadow mode is silent in-channel by design, staff log and DM (if
   // configured) still fire below.
-  if (config.mode === 'standard') {
+  if (config.mode === 'standard' && noticeDue(guildId, userId)) {
     try {
       await message.channel?.send?.({ content: `⚠️ <@${userId}>, links aren't allowed here.` });
     } catch { /* non-fatal */ }

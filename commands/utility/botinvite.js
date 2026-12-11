@@ -8,7 +8,8 @@
 //  .env:
 //    INVITE_PERMISSIONS=8                       (recommended link, Administrator)
 //    INVITE_LIMITED_PERMISSIONS=1100518649046   (limited link; 0 hides it)
-//    INVITE_GUILD_ID=...                        (optional, lock to one server)
+//    BOTINVITE_LOCK_SERVER_ID=...               (optional, lock to one server;
+//                                                the old INVITE_GUILD_ID still works)
 //
 //  The limited set is 17 permissions, audited from every Fluxer API call
 //  the bot and dashboard make: View Channels, Send Messages, Embed Links,
@@ -45,9 +46,9 @@ export default {
     const clientId     = (process.env.FLUXER_CLIENT_ID || '').trim() || client.user?.id;
     const permissions  = (process.env.INVITE_PERMISSIONS || '').trim() || '8';
     const limited      = (process.env.INVITE_LIMITED_PERMISSIONS ?? '').trim() || LIMITED_PERMISSIONS;
-    const guildIdParam = process.env.INVITE_GUILD_ID
-      ? `&guild_id=${process.env.INVITE_GUILD_ID}&disable_guild_select=true`
-      : '';
+    // INVITE_GUILD_ID is the old name, read like the support server's ID.
+    const lockId       = (process.env.BOTINVITE_LOCK_SERVER_ID || process.env.INVITE_GUILD_ID || '').trim();
+    const guildIdParam = lockId ? `&guild_id=${lockId}&disable_guild_select=true` : '';
 
     const link = perms => `${webAppBase()}/oauth2/authorize?client_id=${clientId}&scope=bot&permissions=${perms}${guildIdParam}`;
     const name = client.user?.username ?? 'this bot';

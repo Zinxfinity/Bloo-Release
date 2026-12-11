@@ -509,6 +509,36 @@ export const AREAS = [
     skip: ['granted_by', 'granted_at'],
     undo: true, exportable: false, // who can run a server is that server's own choice
   },
+  // Punishment system (handlers/punishments.js). Edits can be undone; added
+  // or removed counters, steps and links can't (a counter's steps and links
+  // hang off its id). Not exported yet: a ladder's actions hold role and
+  // channel IDs inside JSON, which import can't remap.
+  {
+    id: 'punish-counters', label: 'Punishment counters', page: 'punishments', tier: 'admin',
+    table: 'punish_counters', shape: 'list', pk: ['name'],
+    refs: [
+      { col: 'log_channel_id', kind: 'channel' },
+      { col: 'exempt_roles', kind: 'role', list: true },
+      { col: 'exempt_channels', kind: 'channel', list: true },
+    ],
+    skip: ['id', 'created_by', 'created_at'],
+    undo: 'changes', exportable: false,
+    listHints: {
+      added: r => `{p}punish add ${r.name}`,
+      removed: r => `{p}punish remove ${r.name}`,
+    },
+  },
+  {
+    id: 'punish-steps', label: 'Punishment ladders', page: 'punishments', tier: 'admin',
+    table: 'punish_steps', shape: 'list', pk: ['counter_id', 'points'],
+    skip: ['id'],
+    undo: 'changes', exportable: false,
+  },
+  {
+    id: 'punish-sources', label: 'Punishment sources', page: 'punishments', tier: 'admin',
+    table: 'punish_sources', shape: 'list', pk: ['source', 'counter_id'],
+    undo: 'changes', exportable: false,
+  },
 ];
 
 export const AREA_BY_ID = new Map(AREAS.map(a => [a.id, a]));

@@ -35,12 +35,12 @@ export const uploadsRoot = () => (isHostedCopy() ? DATA_DIR : join(ROOT, 'data')
 export const INSTANCE_ORIGIN = (process.env.FLUXER_INSTANCE ?? '').trim().replace(/\/+$/, '');
 export const isCustomInstance = () => INSTANCE_ORIGIN !== '';
 
-// What Bloo used before instances were configurable. Message links went to
-// fluxer.app, so that stays. The web app is fluxer.com, which is what
-// Fluxer's own discovery (api.fluxer.app/.well-known/fluxer) lists; the
-// library's default is still the older web.fluxer.app. It's where sign-in,
-// b!botinvite and the dashboard's Add bot links open.
-const HOSTED = Object.freeze({ ...DEFAULT_INSTANCE_ENDPOINTS, links: 'https://fluxer.app', webapp: 'https://fluxer.com' });
+// Fluxer's own servers. Everything is on fluxer.com, as Fluxer's discovery
+// (fluxer.com/.well-known/fluxer) lists it: the API at fluxer.com/api, the
+// web app, sign-in, b!botinvite, the dashboard's Add bot links and message
+// links. The fluxer.app addresses (api., web., cdn.) stop working on
+// 1 November 2027.
+const HOSTED = Object.freeze({ ...DEFAULT_INSTANCE_ENDPOINTS, links: 'https://fluxer.com', webapp: 'https://fluxer.com' });
 
 let endpoints = HOSTED;
 let discovery = null;
@@ -83,19 +83,23 @@ export async function loadInstance() {
 // ─── Addresses ───────────────────────────────────────────────────────────────
 const trim = (u) => String(u ?? '').replace(/\/+$/, '');
 
-// REST base with the version, e.g. https://api.fluxer.app/v1. FLUXER_API is
+// The old API host. Only listed so a FLUXER_API still pointing at it keeps
+// being paced until the line is removed; Bloo itself no longer calls it.
+const OLD_API = 'https://api.fluxer.app';
+
+// REST base with the version, e.g. https://fluxer.com/api/v1. FLUXER_API is
 // the older override, only used when no instance is set.
 export function apiBase() {
   const api = !isCustomInstance() && process.env.FLUXER_API ? process.env.FLUXER_API : endpoints.api_public;
   return `${normalizeApiOrigin(api)}/v1`;
 }
 
-// For Bloo's own fetch() calls. On Fluxer itself this is exactly the address
-// they always used (no /v1, FLUXER_API if set), so nothing live changes; a
-// self-hosted instance gets its discovered API with the version.
+// For Bloo's own fetch() calls: https://fluxer.com/api on Fluxer itself (no
+// /v1, which Fluxer doesn't need; FLUXER_API if set), and a self-hosted
+// instance's discovered API with the version.
 export function restBase() {
   if (isCustomInstance()) return apiBase();
-  return trim(process.env.FLUXER_API || 'https://api.fluxer.app');
+  return trim(process.env.FLUXER_API || endpoints.api_public);
 }
 
 // Dashboard sign-in, on the instance's web app (fluxer.com on Fluxer
@@ -126,20 +130,45 @@ export const guildIconUrl = (guildId, hash, ext = 'png') =>
 
 const host = (u) => { try { return new URL(u).host.toLowerCase(); } catch { return null; } };
 
-// Hosts that are Fluxer's API, for request pacing and webhook checks.
-// Fluxer's own servers keep the list Bloo has always paced.
+// Where Fluxer's API lives, as { host, path } pairs. The path matters
+// because fluxer.com also serves the web app: only fluxer.com/api/... is the
+// API. Built once per process (FLUXER_INSTANCE and FLUXER_API don't change
+// while it runs, and a custom instance's addresses are loaded at startup).
+let _apiRoots = null;
+function apiRoots() {
+  if (_apiRoots && (!isCustomInstance() || discovery)) return _apiRoots;
+  const urls = isCustomInstance()
+    ? [endpoints.api_public, endpoints.api, endpoints.api_client]
+    : [endpoints.api_public, OLD_API, process.env.FLUXER_API];
+  const roots = new Map();
+  for (const u of urls) {
+    try {
+      const p = new URL(normalizeApiOrigin(u));
+      roots.set(`${p.host.toLowerCase()}${trim(p.pathname)}`, { host: p.host.toLowerCase(), path: trim(p.pathname) });
+    } catch { /* blank or not a URL */ }
+  }
+  return (_apiRoots = [...roots.values()]);
+}
+
+// True when a URL is a call to Fluxer's API, for request pacing.
+export function isApiUrl(u) {
+  let p;
+  try { p = u instanceof URL ? u : new URL(u); } catch { return false; }
+  const h = p.host.toLowerCase();
+  return apiRoots().some(r => r.host === h && (r.path === '' || p.pathname === r.path || p.pathname.startsWith(`${r.path}/`)));
+}
+
+// Hosts that serve Fluxer's API (some of them also serve other things;
+// isApiUrl is the exact check).
 export function apiHosts() {
-  const hosts = isCustomInstance()
-    ? new Set([host(endpoints.api_public), host(endpoints.api), host(endpoints.api_client)])
-    : new Set(['api.fluxer.app', process.env.FLUXER_API ? host(process.env.FLUXER_API) : null]);
-  hosts.delete(null);
-  return hosts;
+  return new Set(apiRoots().map(r => r.host));
 }
 
 // Hosts a Fluxer webhook URL can be on, for checking pasted webhook links.
+// The webhook's path is checked separately.
 export function webhookHosts() {
   const hosts = new Set([...apiHosts(), host(endpoints.webapp), host(endpoints.links)]);
-  if (!isCustomInstance()) hosts.add('fluxer.app');
+  if (!isCustomInstance()) { hosts.add('fluxer.app'); hosts.add('fluxer.com'); }
   hosts.delete(null);
   return hosts;
 }

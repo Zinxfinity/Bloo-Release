@@ -25,6 +25,7 @@ export const RESET_AREAS = {
   automod:     { label: 'Automod', what: 'automod rules and actions', tables: ['automod_config'] },
   wordfilter:  { label: 'Word filter', what: 'the blocked words and filter settings', tables: ['word_blacklist_config', 'word_blacklist'] },
   safeword:    { label: 'Safeword', what: 'safeword phrases, actions, limits and who can use it (not the record of uses)', tables: ['safeword_config'] },
+  punishments: { label: 'Punishments', what: 'punishment counters, their ladders and which features feed them (not the offence records of members)', tables: ['punish_counters', 'punish_steps', 'punish_sources'] },
   links:       { label: 'Links', what: 'link scanner, blocked links, link enforcement, domain tiers and link auditor', tables: ['link_scanner_config', 'link_blacklist', 'link_enforcement_config', 'link_domain_tiers', 'link_auditor_config'] },
   warnings:    { label: 'Warning settings', what: 'warning channels, decay and punishment thresholds (not the warnings themselves)', tables: ['warn_config', 'warn_thresholds'] },
   bans:        { label: 'Ban settings', what: 'ban limits, approval rules and per-member ban overrides (not the bans themselves)', tables: ['ban_config', 'ban_overrides'] },

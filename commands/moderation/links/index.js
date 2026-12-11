@@ -197,8 +197,8 @@ export default {
         try {
           // Restrict fetch to Fluxer's CDN, attachments coming from elsewhere are not platform-validated.
           const parsed = new URL(attachment.url);
-          // Fluxer's own CDNs, or the self-hosted instance's (config/instance.js).
-          const allowedHosts = new Set(['cdn.fluxer.app', ...mediaHosts()]);
+          // Fluxer's own media hosts, or the self-hosted instance's (config/instance.js).
+          const allowedHosts = mediaHosts();
           if (!allowedHosts.has(parsed.hostname)) {
             await message.reply({ embeds: [Embed.danger('Untrusted Attachment').setDescription('Attachment must be hosted on Fluxer.').toJSON()] }).catch(() => {});
             return;

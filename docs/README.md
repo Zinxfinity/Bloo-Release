@@ -1,6 +1,6 @@
 # Bloo (self-hosted release)
 
-Hi! I'm the developer of Bloo, a moderation and community bot for [Fluxer](https://fluxer.app). This repository is the release build: Bloo's source code, published so you can run your own copy on your own machine or server, under your own bot account.
+Hi! I'm the developer of Bloo, a moderation and community bot for [Fluxer](https://fluxer.com). This repository is the release build: Bloo's source code, published so you can run your own copy on your own machine or server, under your own bot account.
 
 Your copy isn't the Bloo you can invite from bloo-bot.xyz. I run that one, and it has a few extras this release leaves out, listed below. Your copy is yours: you create the bot account, you hold its token, and its data stays on your machine. I never see any of it.
 
@@ -66,7 +66,7 @@ Every other setting is optional and has a comment explaining it. A few worth a l
 
 Bloo runs on Fluxer itself unless you say otherwise. To run it on your own Fluxer instance instead:
 
-1. Create the bot application on your instance, not on fluxer.app. A bot token only works on the instance that issued it.
+1. Create the bot application on your instance, not on fluxer.com. A bot token only works on the instance that issued it.
 2. Put that token in `FLUXER_BOT_TOKEN` and the application's ID in `FLUXER_CLIENT_ID`.
 3. Set `FLUXER_INSTANCE` to your instance's address, for example `FLUXER_INSTANCE=https://chat.example.com`.
 

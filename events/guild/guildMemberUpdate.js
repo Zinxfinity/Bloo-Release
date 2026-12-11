@@ -58,6 +58,14 @@ export default {
         _logNickChange = mod?.logNickChange ?? (() => {});
       }
       try { await _logNickChange(client, guildId, userId, oldNick, newNick, newMember.user); } catch { /* non-fatal */ }
+      // The word filter's name scan (scan-names) used to run on join only,
+      // so a clean name could be changed to a blocked one afterwards.
+      if (newNick) {
+        try {
+          const { runWordFilterOnName } = await import('../../handlers/wordFilter.js');
+          await runWordFilterOnName(client, guildId, userId, newNick, newMember);
+        } catch { /* non-fatal */ }
+      }
     }
 
     // ── Detect server avatar change ───────────────────────────────────────

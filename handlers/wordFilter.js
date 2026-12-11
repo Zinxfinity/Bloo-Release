@@ -1,6 +1,8 @@
 import db from '../db.js';
 import { isStaff } from './staffSystem.js';
 import logger from '../utils/logger.js';
+import { inChannelList, checkedText, deleteMessage, wasBlooDeleted } from '../utils/messageScope.js';
+import { getMemberRoleIds } from '../config/guildPermissions.js';
 
 // ─── Schema ───────────────────────────────────────────────────────────────────
 db.exec(`
@@ -161,10 +163,10 @@ export async function runWordFilter(client, message, guildIdOverride, { edited =
   // Staff exempt
   if (await isStaff(client, guildId, userId)) return false;
 
-  // Channel exempt
+  // Channel exempt (a thread counts as its parent channel)
   let exemptChannels = [];
   try { exemptChannels = JSON.parse(config.exempt_channels || '[]'); } catch { /* malformed config */ }
-  if (exemptChannels.includes(channelId)) return false;
+  if (inChannelList(client, channelId, exemptChannels)) return false;
 
   // Role exempt, check member roles
   let exemptRoles = [];
@@ -180,17 +182,19 @@ export async function runWordFilter(client, message, guildIdOverride, { edited =
   const pattern = getPattern(guildId);
   if (!pattern) return false;
 
-  if (!pattern.test(message.content ?? '')) return false;
+  const text = checkedText(message); // a forward's text counts too
+  if (!pattern.test(text)) return false;
 
   // Act
-  markFilterDeleted(message.id);
-  try { await message.delete(); } catch { /* message may be gone */ }
+  try { await deleteMessage(client, message); } catch { /* message may be gone */ }
 
   await applyWordFilterAction(client, message, config);
-  await sendWordFilterLog(client, guildId, userId, message.content, channelId, config);
+  await sendWordFilterLog(client, guildId, userId, text, channelId, config);
 
-  // Silent mode off means the member gets a short in-channel notice.
-  if (!config.silent) {
+  // Silent mode off means the member gets a short in-channel notice, at
+  // most once per NOTICE_EVERY_MS per member, so a burst of blocked
+  // messages can't make Bloo flood the channel with notices.
+  if (!config.silent && noticeDue(guildId, userId)) {
     await client.rest.post(`/channels/${channelId}/messages`, {
       body: {
         content: `⚠️ <@${userId}>, your message was removed because it contained a blocked word.`,
@@ -206,46 +210,71 @@ export async function runWordFilter(client, message, guildIdOverride, { edited =
 // Catches blocked words posted and then deleted before anyone saw them: when
 // a cached message is deleted and it contained a blocked word, it's logged to
 // the filter's log channel. Messages the filter removed itself are skipped.
-const filterDeleted = new Set();
-function markFilterDeleted(id) {
-  if (!id) return;
-  filterDeleted.add(id);
-  setTimeout(() => filterDeleted.delete(id), 60_000).unref?.();
+// Messages Bloo removed itself (this filter, automod, link enforcement)
+// are skipped, see utils/messageScope.js markBlooDeleted.
+const NOTICE_EVERY_MS = 10_000;
+const lastNotice = new Map();
+function noticeDue(guildId, userId) {
+  const key = `${guildId}:${userId}`, now = Date.now();
+  if (now - (lastNotice.get(key) ?? 0) < NOTICE_EVERY_MS) return false;
+  lastNotice.set(key, now);
+  if (lastNotice.size > 5000) lastNotice.delete(lastNotice.keys().next().value);
+  return true;
 }
 
 export async function scanDeletedMessage(client, message, guildId) {
-  if (!message?.content || message.author?.bot || filterDeleted.has(message.id)) return;
+  if (!message?.content || message.author?.bot || wasBlooDeleted(message.id)) return;
   const config = getWordFilterConfig(guildId);
   if (!config?.enabled || !config.scan_deleted) return;
   const pattern = getPattern(guildId);
   if (!pattern?.test(message.content)) return;
-  await sendWordFilterLog(client, guildId, message.author?.id ?? 'unknown', message.content, message.channelId, config, '(deleted by the author)');
+  await sendWordFilterLog(client, guildId, message.author?.id ?? 'unknown', message.content, message.channelId, config, '(posted, then deleted)');
 }
 
 // ─── runWordFilterOnName ──────────────────────────────────────────────────────
 /**
- * Check a display name / nickname on join or update.
- * Does not return a boolean, actions are best-effort.
+ * Check a display name / nickname on join (memberJoin.js) or when it changes
+ * (guildMemberUpdate.js). Does not return a boolean, actions are best-effort.
+ * Staff, bots and members with an exempt role are left alone, the same as
+ * for messages. member (optional) supplies roles and the bot flag.
  */
-export async function runWordFilterOnName(client, guildId, userId, name) {
+export async function runWordFilterOnName(client, guildId, userId, name, member = null) {
   const config = getWordFilterConfig(guildId);
   if (!config?.enabled || !config.scan_names || !name) return;
+  if (name === FILTERED_NAME) return;
 
   const pattern = getPattern(guildId);
   if (!pattern || !pattern.test(name)) return;
 
+  if (member?.user?.bot || member?.bot) return;
+  if (userId === client?.user?.id) return;
+  if (await isStaff(client, guildId, userId)) return;
+  let exemptRoles = [];
+  try { exemptRoles = JSON.parse(config.exempt_roles || '[]'); } catch { /* malformed config */ }
+  if (exemptRoles.length && [...getMemberRoleIds(member ?? {})].some(id => exemptRoles.includes(String(id)))) return;
+
   // Best-effort: nickname the member to something clean
   try {
     await client.rest.patch(`/guilds/${guildId}/members/${userId}`, {
-      body: { nick: '[filtered]' },
+      body: { nick: FILTERED_NAME },
     });
   } catch { /* we may not have permission, non-fatal */ }
 }
+const FILTERED_NAME = '[filtered]';
 
+// When the server points the word filter at a punishment counter, the
+// counter decides the punishment and the filter's own action is skipped.
 async function applyWordFilterAction(client, message, config) {
   const action  = config.action ?? 'delete';
   const guildId = message.guildId;
   const userId  = message.author?.id;
+
+  const { reportOffence } = await import('./punishments.js');
+  const ladder = await reportOffence(client, {
+    guildId, userId, username: message.author?.username, member: message.member,
+    source: 'wordfilter', reason: 'Word filter violation', channelId: message.channelId, isBot: !!message.author?.bot,
+  }).catch(err => { logger.warn(`[WORDFILTER] Punishment counter failed for ${userId} in ${guildId}:`, err.message); return null; });
+  if (ladder?.handled) return;
 
   if (action === 'delete') return; // already deleted above
 

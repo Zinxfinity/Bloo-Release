@@ -4,6 +4,41 @@ This is what changed in each version of the self-hosted release, newest first. I
 
 Each heading is the day I published that version here. If you're a few versions behind, read every section down to the one you're on, and do whatever its "Before you update" part asks. How to update is in `docs/README.md`.
 
+## 11 December 2026
+
+This brings the release up to date with the Bloo I host, as it runs in production on 11 December.
+
+### Before you update
+
+- `INVITE_GUILD_ID` is now called `BOTINVITE_LOCK_SERVER_ID`. It still only locks the `b!botinvite` links to one server, and it was easy to mistake for your support server's ID. The old name keeps working, so nothing breaks if you leave it, but rename the line in your `.env` when you next edit it.
+- Fluxer is retiring its fluxer.app addresses on 1 November 2027, so your bot now talks to `https://fluxer.com/api`. If your `.env` sets `FLUXER_API=https://api.fluxer.app`, change it to `https://fluxer.com/api` or delete the line. Webhook URLs in your `.env` (`STARTUP_WEBHOOK_URL`, `ERROR_WEBHOOK_URL` and the rest) work at either address until then, but it's worth changing `https://api.fluxer.app/webhooks/` to `https://fluxer.com/api/webhooks/` now. If you run on your own Fluxer with `FLUXER_INSTANCE`, none of this applies.
+- Two new optional settings, both left out by default: `GATEWAY_IGNORED_EVENTS` (which Fluxer events your bot doesn't receive) and `STATUS_PUBLISH=off` (stops your bot publishing its outage posts to servers that follow the status channel). See `.env.example`.
+
+### New
+
+- `b!ticket open @member [type] <reason>` lets staff open a ticket for a member, for example to follow up on a report. The ticket is the member's, the same as one they opened from the panel. Its first message pings them and shows who opened it and why, and both also show in `b!ticket case` and the transcript. It works for blacklisted members and switched-off ticket types. It needs Kick Members by default; change that with `b!permissions role ticketopen @Role`.
+- Locking a stage channel now also stops members raising a hand to ask to speak, as well as speaking. Unlocking puts it back as it was. This covers `b!lockdown`, scheduled locks and the safeword's channel locks.
+
+### Fixed
+
+- Automod, the word filter and link enforcement now check forwarded messages, which used to slip past all three.
+- Picture-only messages count towards automod's message spam and show up in the message log.
+- Threads and forum posts follow their channel: a thread in a channel exempt from the word filter or links, ignored by the message log, or set as a bot channel is treated the same way.
+- An edit to a message your bot hadn't seen before could skip the checks, or punish without deleting the message. Both are fixed.
+- Messages removed by the filters no longer earn XP.
+- Name scanning now also runs when a member changes their nickname, not only when they join. Staff, bots and exempt roles are skipped.
+- Link enforcement now respects `b!links allow` domains and exempt channels, and its notices (and the word filter's) are sent at most once every 10 seconds per member.
+- The message log no longer says the author deleted messages that your bot removed itself.
+- Role Persist no longer gives back staff roles on rejoin unless a rule or a manual pin covers them.
+- `b!warn` can no longer warn yourself or the bot.
+- A `b!ban hard` that waited for approval was logged as an ordinary ban, so it skipped the Hardban case layout. It's logged as a hardban now, and still counts towards the ban limit.
+
+### If you've changed the code
+
+- `setAntiRaidField` in `handlers/antiRaid/` works on older databases now (they lacked its `updated_at` column, which is added on startup), and its `mode` field writes `verify_mode`, the column the verification panel reads.
+- `config/instance.js` has `isApiUrl()`, and the request guard paces by host and path, because fluxer.com also serves Fluxer's web app. `restBase()` returns `https://fluxer.com/api` on Fluxer itself.
+- `utils/messageScope.js` answers whether a message's channel, or its parent for a thread, is exempt or ignored. Use it in new message checks so threads behave like their channel.
+
 ## 7 December 2026
 
 ### Before you update

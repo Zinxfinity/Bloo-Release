@@ -202,6 +202,7 @@ export default {
     await startPoller(client, '../../handlers/ticketSystem/deletionPoller.js', 'startTicketDeletionPoller', client);
     await startPoller(client, '../../handlers/scheduleSystem.js',    'initSchedule');
     await startPoller(client, '../../handlers/safeWord.js',          'startSafewordPoller');
+    await startPoller(client, '../../handlers/punishments.js',      'startPunishmentPoller');
     await startPoller(client, '../../handlers/digestJob.js',         'startDigestJob');
     await startPoller(client, '../../handlers/fluxerStatusMonitor.js', 'startFluxerStatusMonitor');
     await startPoller(client, '../../handlers/statusPoller.js',        'startStatusPoller');

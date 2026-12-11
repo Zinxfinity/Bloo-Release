@@ -10,7 +10,7 @@ export {
   getTicketOptions, addTicketOption, removeTicketOption, editTicketOption,
   setOptionMessage, setOptionKeyword, normalizeKeyword,
   getOptionByEmoji, setOptionRole, setOptionCategory,
-  setOptionEnabled, setOptionDisabledMessage, setOptionNoPrefix,
+  setOptionEnabled, setOptionDisabledMessage, setOptionNoPrefix, matchTicketOptionPrefix,
 } from './config.js';
 
 export {
@@ -20,7 +20,7 @@ export {
 export { buildTicketOverwrites, ticketSupportRoles, canCloseTicket, closeRequirementText, TICKET_PERMS, DEFAULT_OPENER_PERMS, ticketPermKey, openerPermKeys, setOpenerPerm } from './permissions.js';
 
 export {
-  registerExistingTicket, openTicket, closeTicket, closeTicketWithNotice, reopenTicket,
+  registerExistingTicket, openTicket, OPEN_REASON_MAX, closeTicket, closeTicketWithNotice, reopenTicket,
   getTicketByCase, getTicketByChannel, listOpenTickets, listTickets,
   getOpenTicketByUser, getTicketsByUser, getCreatingTicketByUser, failTicket,
   handleTicketRename, recategorizeTicket,

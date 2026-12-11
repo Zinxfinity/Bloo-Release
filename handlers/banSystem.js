@@ -404,6 +404,10 @@ export async function performBanAction(rest, guildId, targetId, reason, actionTy
     addTempban(guildId, targetId, durationS, reason);
     return { action: 'tempban', countsTowardLimit: true };
   }
+  // A hardban is filed as its own case type, so the server's Hardban layout
+  // applies after an approval too. It counts toward the ban limit like
+  // b!ban hard does when it runs straight away.
+  if (actionType === 'hard') return { action: 'hardban', countsTowardLimit: true };
   return { action: 'Member Banned', countsTowardLimit: actionType === 'ban' };
 }
 

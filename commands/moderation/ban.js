@@ -133,7 +133,9 @@ async function standardBan(client, message, args, guildId, executorId, { deleteD
   if (await banNeedsApproval(client.rest, guildId, executorId, executorIsOwner)) {
     const targetUser = await resolveUser(client, targetId);
     const cfg = getBanConfig(guildId);
-    const id  = createApprovalRequest({ guildId, targetId, targetTag: userTag(targetUser), executorId, executorTag: message.author.username, reason, deleteDays });
+    // A queued b!ban hard remembers it was a hardban, so its case is filed
+    // as Hardban (and uses that layout) once it's approved.
+    const id  = createApprovalRequest({ guildId, targetId, targetTag: userTag(targetUser), executorId, executorTag: message.author.username, reason, deleteDays, actionType: caseAction === 'hardban' ? 'hard' : 'ban' });
     await postApprovalEmbed(client, guildId, id, cfg, userTag(targetUser), message.author.username, reason, targetId);
     return message.reply({ embeds: [Embed.warning('\u23F3  Ban Queued for Approval').setDescription(`Ban of **${userTag(targetUser)}** is waiting for approval ${approvalWhere(guildId)}.\nApproval ID: **#${id}**`).toJSON()] });
   }
@@ -366,7 +368,8 @@ async function approveOrDeny(client, message, args, guildId, executorId, action)
       // Matches pre-existing behavior: only plain !ban ever fed the rolling
       // ban-limit counter, soft/hard/mass never did even before they had
       // an approval gate at all.
-      if (actionType === 'ban' || actionType === 'temp') recordBan(guildId, approval.executor_id);
+      // Hardbans counted before they had their own action type, so they still do.
+      if (actionType === 'ban' || actionType === 'temp' || actionType === 'hard') recordBan(guildId, approval.executor_id);
       return message.reply({ embeds: [Embed.success(`\u2705  Approval #${id} approved. **${approval.target_tag}** banned.`).toJSON()] });
     } catch { return message.reply({ embeds: [Embed.danger('Approval recorded but ban call failed.').toJSON()] }); }
   }

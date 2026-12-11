@@ -1,6 +1,7 @@
 import { Embed } from '../../config/embeds.js';
 import { isBotOwner, isRealOwner } from '../../handlers/staffSystem.js';
 import { logAction } from '../../handlers/modLog.js';
+import { countManual } from '../../handlers/punishments.js';
 import { botCanActOnLive, canActOnLive, isGuildMember } from '../../config/guildPermissions.js';
 import { parseUserMention } from '@fluxerjs/core';
 import { Permissions } from '../../config/guildPermissions.js';
@@ -73,5 +74,9 @@ export default {
     await message.reply({
       embeds: [Embed.success(`Kicked **${targetTag}** | Case #${caseNum}`).toJSON()],
     });
+
+    // Punishment counters this server linked to b!kick (off unless linked).
+    const counted = await countManual(client, { guildId, userId: targetId, username: targetTag, kind: 'kick', reason, channelId: message.channelId, by: executorId });
+    if (counted) await message.reply({ embeds: [Embed.info(counted, 'Punishment counter').toJSON()] }).catch(() => {});
   },
 };

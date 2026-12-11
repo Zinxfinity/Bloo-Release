@@ -470,7 +470,7 @@ export function webhookSummary() {
 export function setWebhookUrl(url) {
   const v = String(url ?? '').trim();
   if (!v) { q.cfgDel.run('webhook_url'); return webhookSummary(); }
-  if (!WEBHOOK_RE.test(v)) throw new ChangelogError('That does not look like a Fluxer webhook URL (like https://api.fluxer.app/webhooks/<id>/<token>).');
+  if (!WEBHOOK_RE.test(v)) throw new ChangelogError('That does not look like a Fluxer webhook URL (like https://fluxer.com/api/webhooks/<id>/<token>).');
   q.cfgSet.run('webhook_url', v);
   return webhookSummary();
 }

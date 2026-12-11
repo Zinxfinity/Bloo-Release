@@ -164,6 +164,12 @@ for (const col of [
   // The close tag's name (Resolved, Duplicate...) when a ticket was closed
   // with one (2026-11-24, closeTags.js). NULL when closed without a tag.
   `ALTER TABLE ticket_cases ADD COLUMN close_tag TEXT`,
+  // Set when staff opened the ticket for the member (2026-12-08, b!ticket
+  // open and the dashboard): who did it and the reason they gave. user_id
+  // stays the member the ticket is for. NULL for tickets members opened.
+  `ALTER TABLE ticket_cases ADD COLUMN opened_by TEXT`,
+  `ALTER TABLE ticket_cases ADD COLUMN opened_by_name TEXT`,
+  `ALTER TABLE ticket_cases ADD COLUMN open_reason TEXT`,
 ]) { try { db.exec(col); } catch { /* already exists */ } }
 
 // Best-effort atomic guard against two near-simultaneous ticket-open
@@ -272,6 +278,9 @@ export const stmts = {
   `),
   activateCase: db.prepare(`
     UPDATE ticket_cases SET status = 'open', channel_id = ? WHERE guild_id = ? AND case_id = ?
+  `),
+  setOpenedFor: db.prepare(`
+    UPDATE ticket_cases SET opened_by = ?, opened_by_name = ?, open_reason = ? WHERE guild_id = ? AND case_id = ?
   `),
 
   // Used when a staff member manually renames a ticket's channel to match a

@@ -217,6 +217,9 @@ function renderTranscriptHTML(ticket, messages, options = {}) {
   const closeBy  = ticket?.closed_by    ?? null;
   const closeReason = ticket?.close_reason ?? null;
   const closeTag = ticket?.close_tag ?? null; // Resolved, Duplicate... (closeTags.js)
+  // Staff opened it for the member (b!ticket open / dashboard).
+  const openedFor = ticket?.opened_by ? (ticket.opened_by_name ?? ticket.opened_by) : null;
+  const openReason = ticket?.open_reason ?? null;
   const msgCount = messages.length;
   const isClosed = status === 'closed';
 
@@ -846,7 +849,9 @@ blockquote {
       <div class="ch-intro-icon">🎫</div>
       <h2>#${_e(caseIdDisplay)}</h2>
       <p>This is the start of the <strong>#${_e(caseIdDisplay)}</strong> support ticket, <em>${_e(category)}</em><br>
-      Opened by <strong>${_e(opener)}</strong> on ${openedAt}${closedAt ? `. Closed ${closedAt}${closeTag?` as <strong>${_e(closeTag)}</strong>`:''}${closeReason&&closeReason!=='No reason provided'?`, ${_e(closeReason)}`:''}` : '.'}</p>
+      ${openedFor
+        ? `Opened for <strong>${_e(opener)}</strong> by <strong>${_e(openedFor)}</strong> on ${openedAt}${openReason ? ` (${_e(openReason)})` : ''}`
+        : `Opened by <strong>${_e(opener)}</strong> on ${openedAt}`}${closedAt ? `. Closed ${closedAt}${closeTag?` as <strong>${_e(closeTag)}</strong>`:''}${closeReason&&closeReason!=='No reason provided'?`, ${_e(closeReason)}`:''}` : '.'}</p>
     </div>
 
     ${messages.length === 0
@@ -889,6 +894,8 @@ blockquote {
     ${ticketTitle ? `<div class="info-row"><span class="info-key">Title</span><span class="info-val">${_e(ticketTitle)}</span></div>` : ''}
     <div class="info-row"><span class="info-key">Status</span><span class="info-val">${_e(status)}</span></div>
     <div class="info-row"><span class="info-key">Opened</span><span class="info-val">${openedAt}</span></div>
+    ${openedFor ? `<div class="info-row"><span class="info-key">Opened by staff</span><span class="info-val">${_e(openedFor)}</span></div>` : ''}
+    ${openReason ? `<div class="info-row"><span class="info-key">Why</span><span class="info-val">${_e(openReason)}</span></div>` : ''}
     ${closedAt ? `<div class="info-row"><span class="info-key">Closed</span><span class="info-val">${closedAt}</span></div>` : ''}
     ${closeBy  ? `<div class="info-row"><span class="info-key">Closed By</span><span class="info-val">${_e(closeBy)}</span></div>` : ''}
     ${closeTag ? `<div class="info-row"><span class="info-key">Closed as</span><span class="info-val">${_e(closeTag)}</span></div>` : ''}

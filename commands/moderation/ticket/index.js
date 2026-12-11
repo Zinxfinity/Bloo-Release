@@ -23,6 +23,7 @@
 //  !ticket close [tag] [reason]          , close the current ticket channel, optionally tagged (re, dup...)
 //  !ticket type <keyword>                , recategorize this ticket to an existing category (staff only)
 //  !ticket allow|deny <attach|embed|react> , change what this ticket's opener can do (staff only)
+//  !ticket open @member [type] <reason>  , open a ticket for a member (Kick Members, `ticketopen`)
 //
 //  Opener permissions (Ban Members+):
 //  !ticket perms [<permission> <on|off>] , what ticket openers can do by default
@@ -52,6 +53,7 @@ import { handleType } from './type.js';
 import { handleName, handleSync } from './name.js';
 import { handlePerms, handleAllowDeny } from './perms.js';
 import { handleReopen } from './reopen.js';
+import { handleOpen } from './open.js';
 import { handleCloseTag } from './closetag.js';
 import { Permissions } from '../../../config/guildPermissions.js';
 
@@ -62,8 +64,8 @@ export default {
   name: 'ticket',
   aliases: ['tickets', 'tk'],
   description: 'Let members open private support tickets. Run {prefix}ticket on its own for every ticket command.',
-  example: '{prefix}ticket setup\n{prefix}ticket channel #support\n{prefix}ticket role @Support\n{prefix}ticket title Need a hand?\n{prefix}ticket option add 🛠️ Technical help\n{prefix}ticket panel\n{prefix}ticket blacklist add @Sam Spamming tickets\n{prefix}ticket close re Sorted, thanks\n{prefix}ticket closetag add bug Bug fixed',
-  usage: '{prefix}ticket  (every ticket command)\n{prefix}ticket setup\n{prefix}ticket close [tag] [reason]\n{prefix}ticket closetag [add <word> <name> | remove <word> | reset]',
+  example: '{prefix}ticket setup\n{prefix}ticket channel #support\n{prefix}ticket role @Support\n{prefix}ticket title Need a hand?\n{prefix}ticket option add 🛠️ Technical help\n{prefix}ticket panel\n{prefix}ticket blacklist add @Sam Spamming tickets\n{prefix}ticket open @Sam support Following up on your report\n{prefix}ticket close re Sorted, thanks\n{prefix}ticket closetag add bug Bug fixed',
+  usage: '{prefix}ticket  (every ticket command)\n{prefix}ticket setup\n{prefix}ticket open @member [type] <reason>\n{prefix}ticket close [tag] [reason]\n{prefix}ticket closetag [add <word> <name> | remove <word> | reset]',
 
   // Open at the command level so a ticket opener can run `!ticket close` in
   // their own ticket. Every other subcommand is gated below (config) or
@@ -81,7 +83,7 @@ export default {
     const [sub, ...rest] = args;
     const subCmd = sub?.toLowerCase();
 
-    const selfGated = new Set(['close', 'type', 'name', 'case', 'blacklist', 'allow', 'deny']);
+    const selfGated = new Set(['close', 'type', 'name', 'case', 'blacklist', 'allow', 'deny', 'open']);
     if (!selfGated.has(subCmd)) {
       if (!await resolveAccess(client, guildId, message.author.id, 'ticket', STAFF_PERMISSION)) {
         const req = requirementLabel(guildId, 'ticket', STAFF_PERMISSION);
@@ -105,6 +107,7 @@ export default {
     if (subCmd === 'perms' || subCmd === 'permissions') return handlePerms(ctx);
     if (subCmd === 'allow' || subCmd === 'deny')         return handleAllowDeny(ctx);
     if (subCmd === 'reopen')            return handleReopen(ctx);
+    if (subCmd === 'open')              return handleOpen(ctx);
     if (subCmd === 'closetag' || subCmd === 'closetags') return handleCloseTag(ctx);
 
     const staffLabel = requirementLabel(guildId, 'ticket', STAFF_PERMISSION);
@@ -142,6 +145,7 @@ export default {
           inline: false },
         { name: '4. Past tickets and blocking *(staff)*',
           value:
+            `\`${P}ticket open @member [type] <reason>\` open a ticket for a member, they see who opened it and why\n` +
             `\`${P}ticket case <id>\` look up a ticket\n` +
             `\`${P}ticket reopen <id>\` reopen a closed ticket in a new channel\n` +
             `\`${P}ticket type <id> <keyword>\` / \`${P}ticket name <id> <title>\` change a ticket from anywhere, closed ones too (record only)\n` +

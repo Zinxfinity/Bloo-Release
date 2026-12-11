@@ -1,4 +1,5 @@
 import db from '../db.js';
+import { channelScope } from '../utils/messageScope.js';
 import logger from '../utils/logger.js';
 import { Embed } from '../config/embeds.js';
 import { Permissions } from '../config/guildPermissions.js';
@@ -164,12 +165,13 @@ async function invalidateGuildPrefix(guildId) {
   return _invalidateGuild(guildId);
 }
 
-async function isChannelAllowed(guildId, channelId) {
+// A thread inside a bot channel counts as that bot channel.
+async function isChannelAllowed(guildId, channelId, client = null) {
   if (!_isChannelAllowed) {
     const mod        = await import('./channelRestrictions.js').catch(() => null);
     _isChannelAllowed = mod?.isChannelAllowed ?? (() => true);
   }
-  return _isChannelAllowed(guildId, channelId);
+  return channelScope(client, channelId).some(id => _isChannelAllowed(guildId, id));
 }
 
 async function reportError(category, payload) {
@@ -305,7 +307,7 @@ export async function handleMessage(client, message) {
     // Respect channel restriction for non-staff
     const tagIsStaff = await isStaff(client, guildId, userId);
     if (!tagIsStaff) {
-      const allowed = await isChannelAllowed(guildId, message.channelId);
+      const allowed = await isChannelAllowed(guildId, message.channelId, client);
       if (!allowed) { await safeDelete(message); return; }
     }
 
@@ -372,7 +374,7 @@ export async function handleMessage(client, message) {
   const staff = await isStaff(client, guildId, userId);
 
   if (!staff) {
-    const allowed = await isChannelAllowed(guildId, message.channelId);
+    const allowed = await isChannelAllowed(guildId, message.channelId, client);
     if (!allowed) {
       await safeDelete(message);
       return;

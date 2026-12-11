@@ -344,6 +344,16 @@ async function refuse(client, message, cfg, reason) {
     } catch { /* DMs closed */ }
   }
 
+  // A punishment counter linked to the safeword takes every refused
+  // attempt and replaces the overuse setting below.
+  const { reportOffence } = await import('./punishments.js');
+  const ladder = await reportOffence(client, {
+    guildId, userId, username: message.author.username, member: message.member, source: 'safeword',
+    reason: reason === 'user_limit' ? 'Used the safeword past the member limit' : 'Used the safeword past the channel limit', channelId: message.channelId,
+    isBot: !!message.author?.bot,
+  }).catch(() => null);
+  if (ladder?.handled) return;
+
   if (cfg.over_action === 'none') return;
   const count = stmts.refusals.get(guildId, userId, WINDOW_S).n;
   if (count % cfg.over_after !== 0) return;
@@ -402,9 +412,8 @@ async function applyActions(client, guildId, channelId, cfg, undo) {
     }
   }
 
-  // Through the same helper as `b!antiraid raid on`. Not setAntiRaidField:
-  // it also writes an updated_at column that older antiraid_config tables
-  // don't have, so it fails there.
+  // Through the same helper as `b!antiraid raid on`, so both paths switch
+  // Raid Mode on the same way.
   if (cfg.act_raidmode && !undo.raidmode) {
     try {
       const { upsert, getConfig } = await import('../commands/moderation/antiraid/helpers.js');

@@ -7,9 +7,18 @@ export function getAntiRaidConfig(guildId) {
   return stmts.getConfig.get(guildId);
 }
 
+// `mode` is the old name for verify_mode. Older antiraid_config tables only
+// have verify_mode (the panel and captcha read that), so writing a `mode`
+// column failed there and did nothing useful where it existed.
+const ALIASES = { mode: 'verify_mode' };
+const ALLOWED = ['enabled', 'verify_mode', 'verified_role_id', 'log_channel_id'];
+
 export function setAntiRaidField(guildId, field, value) {
-  const allowed = ['enabled','mode','verified_role_id','log_channel_id'];
-  if (!allowed.includes(field)) throw new Error(`Unknown antiraid field: ${field}`);
+  const column = ALIASES[field] ?? field;
+  if (!ALLOWED.includes(column)) throw new Error(`Unknown antiraid field: ${field}`);
+  if (column === 'verify_mode' && !['dm', 'web'].includes(value)) {
+    throw new Error(`verify_mode must be 'dm' or 'web', got ${value}`);
+  }
   stmts.ensureConfig.run(guildId);
-  stmts.setField(field).run(value, guildId);
+  stmts.setField(column).run(value, guildId);
 }

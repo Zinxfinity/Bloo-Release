@@ -16,6 +16,7 @@ import { Permissions } from '../../config/guildPermissions.js';
 import { needsApproval, createApprovalRequest, postApprovalRequest, performBanAction } from '../../handlers/banSystem.js';
 import logger from '../../utils/logger.js';
 import { applyThreshold } from '../../handlers/warnEscalation.js';
+import { countManual, countWarning, sourceTakesOver, counterFor } from '../../handlers/punishments.js';
 
 function parseUserId(arg) {
   if (!arg) return null;
@@ -72,6 +73,11 @@ export default {
 
     const reason = args.slice(1).join(' ') || 'No reason provided.';
 
+    // Owners skip the rank check below, so these two need their own guard:
+    // a warning on Bloo or yourself would run the warning thresholds on it.
+    if (targetId === client.user?.id) return message.reply({ embeds: [Embed.danger('Bloo can\'t be warned.').toJSON()] });
+    if (targetId === executorId) return message.reply({ embeds: [Embed.danger('You can\'t warn yourself.').toJSON()] });
+
     // A user who already left can still be warned (on record); rank only
     // applies to members.
     if (!(isBotOwner(executorId) || await isRealOwner(guildId, executorId)) && await isGuildMember(client, guildId, targetId) && !(await canActOnLive(client, guildId, executorId, targetId))) {
@@ -118,6 +124,15 @@ export default {
         });
       }
     } catch { /* DMs may be closed */ }
+
+    // Punishment counters this server linked to b!warn (off unless linked).
+    // 'manual:warn' counts b!warn only; 'warnings' counts every warning and,
+    // on a live counter, replaces the thresholds below.
+    const counted = await countManual(client, { guildId, userId: targetId, username: targetTag, kind: 'warn', reason, channelId: message.channelId, by: executorId });
+    const warned = await countWarning(client, { guildId, userId: targetId, username: targetTag, reason, channelId: message.channelId, by: executorId });
+    const lines = [counted, warned.line].filter(Boolean).join('\n');
+    if (lines) await message.reply({ embeds: [Embed.info(lines, 'Punishment counter').toJSON()] }).catch(() => {});
+    if (warned.handled) return;
 
     // Threshold check
     const threshold = getThresholdForCount(guildId, warnCount);
@@ -209,6 +224,7 @@ async function handleConfig(client, message, args, guildId, executorId, prefix) 
       const thresholds = getThresholds(guildId);
       if (!thresholds.length) return message.reply({ embeds: [Embed.info('No thresholds configured.').toJSON()] });
       const lines = thresholds.map(t => `**${t.count}** warns → **${t.action}**${t.duration_seconds ? ` (${t.duration_seconds}s)` : ''}`);
+      if (sourceTakesOver(guildId, 'warnings')) lines.push('', `-# Not in use: the **${counterFor(guildId, 'warnings')}** punishment counter counts every warning and replaces these.`);
       return message.reply({ embeds: [Embed.info(lines.join('\n'), 'Warn Thresholds').toJSON()] });
     }
 
@@ -270,7 +286,7 @@ async function handleConfig(client, message, args, guildId, executorId, prefix) 
         { name: 'Warning Log',    value: cfg?.warnlog_channel_id ? `<#${cfg.warnlog_channel_id}>` : 'Not set', inline: true },
         { name: 'Public Notice',  value: cfg?.warn_channel_id ? `<#${cfg.warn_channel_id}>` : 'Not set', inline: true },
         { name: 'Decay',          value: cfg?.decay_enabled ? `After ${Math.round(cfg.decay_ms / 86_400_000)} days` : 'Off', inline: true },
-        { name: 'Thresholds',  value: thresholdLines, inline: false },
+        { name: 'Thresholds',  value: sourceTakesOver(guildId, 'warnings') ? `Replaced by the **${counterFor(guildId, 'warnings')}** punishment counter (saved, not in use)\n${thresholdLines}` : thresholdLines, inline: false },
       )
       .setFooter({ text: `${prefix}warn config <threshold|warnlog|notice|decay> to update` })
       .toJSON()],

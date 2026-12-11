@@ -140,10 +140,19 @@ export function registerExistingTicket({ guildId, channelId, userId, username, o
 }
 
 // ─── openTicket ───────────────────────────────────────────────────────────────
-export async function openTicket(client, guildId, userId, username, option) {
-  if (stmts.isBlacklisted.get(guildId, userId)) {
+// `openedFor` is set when staff open a ticket for a member (b!ticket open,
+// the dashboard): { byId, byName, reason }. The ticket is still the member's,
+// the same as if they'd opened it from the panel, so the one-per-type limit,
+// close permissions and transcripts all treat them as the opener. Staff
+// choosing to open one overrides the ticket blacklist and a switched-off
+// ticket type, both of which only stop members opening their own.
+export const OPEN_REASON_MAX = 500;
+export async function openTicket(client, guildId, userId, username, option, openedFor = null) {
+  if (!openedFor && stmts.isBlacklisted.get(guildId, userId)) {
     return { ok: false, reason: 'blacklisted' };
   }
+  const reason = openedFor ? String(openedFor.reason ?? '').trim().slice(0, OPEN_REASON_MAX) : null;
+  if (openedFor && !reason) return { ok: false, reason: 'no-reason' };
 
   const config = getTicketConfig(guildId);
   if (!config) return { ok: false, reason: 'no-config' };
@@ -183,6 +192,7 @@ export async function openTicket(client, guildId, userId, username, option) {
     }
     throw err;
   }
+  if (openedFor) stmts.setOpenedFor.run(openedFor.byId, openedFor.byName ?? null, reason, guildId, caseId);
 
   // client.guilds is the collection itself (no .cache), so reading .cache here
   // always missed and every ticket asked Fluxer for the server.
@@ -207,7 +217,9 @@ export async function openTicket(client, guildId, userId, username, option) {
       type:   0,
       // caseId already reads as "Ticket-Report-0009" on its own, no extra
       // "Ticket " label needed in front of it.
-      topic:  `${caseId}, opened by ${username}`,
+      topic:  openedFor
+        ? `${caseId}, opened by ${openedFor.byName ?? 'staff'} for ${username}`
+        : `${caseId}, opened by ${username}`,
       permission_overwrites: buildTicketOverwrites(guildId, userId, config, option),
     };
     // Per-category channel destination: the option's own category_id
@@ -241,22 +253,34 @@ export async function openTicket(client, guildId, userId, username, option) {
     // them, they rendered as the literal text "{user}" etc. in the embed.
     // The built-in default below doesn't need this, it's already
     // hand-written with the right mention baked in.
-    const openingMsg = option?.opening_message
-      ? option.opening_message
-          .replace(/\{user\}/g, `<@${userId}>`)
-          .replace(/\{role\}/g, roleId ? `<@&${roleId}>` : 'the support team')
-          .replace(/\{ticket\}/g, caseId)
-          .replace(/\{label\}/g, option?.label ?? 'Ticket')
-      : (config.opener_can_close ?? 1) !== 0
-        ? `Hello <@${userId}>, a staff member will be with you shortly.\nReact ${closeEmoji} to any message in this ticket to close it, or run \`${pfx}close\`.`
-        // Opener can't close (b!ticket openerclose off): don't tell them how.
-        : `Hello <@${userId}>, a staff member will be with you shortly.\nStaff will close this ticket once it's sorted.`;
+    const canClose = (config.opener_can_close ?? 1) !== 0;
+    const closeHow = canClose
+      ? `React ${closeEmoji} to any message in this ticket to close it, or run \`${pfx}close\`.`
+      // Opener can't close (b!ticket openerclose off): don't tell them how.
+      : `Staff will close this ticket once it's sorted.`;
+    // Staff opened it for them: the type's own opening message is written
+    // for someone who asked for help, so say who opened it and why instead.
+    const openingMsg = openedFor
+      ? `Hello <@${userId}>, staff opened this ticket for you.\n${closeHow}`
+      : option?.opening_message
+        ? option.opening_message
+            .replace(/\{user\}/g, `<@${userId}>`)
+            .replace(/\{role\}/g, roleId ? `<@&${roleId}>` : 'the support team')
+            .replace(/\{ticket\}/g, caseId)
+            .replace(/\{label\}/g, option?.label ?? 'Ticket')
+        : `Hello <@${userId}>, a staff member will be with you shortly.\n${closeHow}`;
 
     const embed = new EmbedBuilder()
       .setColor(COLORS.SUCCESS)
       .setTitle(`${option?.label ?? 'Ticket'} #${caseId.slice(-4)}`)
       .setDescription(openingMsg)
       .setTimestamp();
+    if (openedFor) {
+      embed.addFields(
+        { name: 'Opened by', value: openedFor.byId ? `<@${openedFor.byId}>` : (openedFor.byName ?? 'Staff'), inline: true },
+        { name: 'Reason', value: reason, inline: false },
+      );
+    }
 
     const raw = embed.toJSON();
     if (config.icon_url)   raw.thumbnail = { url: config.icon_url };

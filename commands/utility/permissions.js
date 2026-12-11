@@ -75,7 +75,7 @@ export default {
   aliases: ['perms', 'cmdperms'],
   description: 'Choose who can use each command, by Fluxer permission or by role, or turn commands off.',
   example: '{prefix}permissions list\n{prefix}permissions check ban\n{prefix}permissions role warn @Moderators\n{prefix}permissions disable 8ball Not in this server\n{prefix}permissions enable 8ball\n{prefix}permissions reset warn',
-  usage: '{prefix}permissions <list|check|permission|role|reset|disable|enable> [args]\n{prefix}permissions role softban @role  (parts of {prefix}ban: softban, hardban, banpending, banconfig, banoverride, banunlock)',
+  usage: '{prefix}permissions <list|check|permission|role|reset|disable|enable> [args]\n{prefix}permissions role softban @role  (parts of {prefix}ban: softban, hardban, banpending, banconfig, banoverride, banunlock; and ticketopen for {prefix}ticket open)',
   category: 'utility',
 
   requiredPermission: 'SERVER_OWNER', // permanently locked

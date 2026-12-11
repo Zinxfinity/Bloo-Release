@@ -54,6 +54,9 @@ for (const col of [
   // handler was throwing "no such column: log_channel_id" on every save
   // of the Raid Mode card, silently (see that file's own note).
   `ALTER TABLE antiraid_config ADD COLUMN log_channel_id TEXT`,
+  // Same story: stmts.setField below stamps updated_at, which the live table
+  // never had, so setAntiRaidField threw "no such column" there.
+  `ALTER TABLE antiraid_config ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0`,
 ]) {
   try { db.exec(col); } catch { /* column already exists */ }
 }

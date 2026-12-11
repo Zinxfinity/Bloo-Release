@@ -101,6 +101,12 @@ export async function handleCase({ message, client, prefix, guildId, rest }) {
       { name: '🕐 Opened',    value: `<t:${openedAt}:F>`,                             inline: true },
     );
 
+  if (ticket.opened_by) {
+    caseEmbed.addFields(
+      { name: '🛡️ Opened for them by', value: `<@${ticket.opened_by}>`, inline: true },
+      { name: '📝 Why', value: ticket.open_reason ?? 'No reason recorded', inline: false },
+    );
+  }
   if (ticket.option_label) {
     caseEmbed.addFields({ name: '🏷️ Category', value: `${ticket.option_emoji ?? ''} ${ticket.option_label}`.trim(), inline: true });
   }

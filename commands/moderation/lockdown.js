@@ -26,20 +26,26 @@ const stmts = {
   listLocked:     db.prepare(`SELECT channel_id FROM channel_lock_snapshots WHERE guild_id = ?`),
 };
 
-// Permission bits to deny when locking a text / voice channel
+// Permission bits to deny when locking a text / voice / stage channel
 const SEND_MESSAGES          = 1n << 11n;
 const CREATE_PUBLIC_THREADS  = 1n << 35n;
 const CREATE_PRIVATE_THREADS = 1n << 36n;
 const SPEAK                  = 1n << 21n;
+const REQUEST_TO_SPEAK       = 1n << 32n; // stage channels (fluxerjs 3.5)
 
 const TEXT_LOCK_BITS  = (SEND_MESSAGES | CREATE_PUBLIC_THREADS | CREATE_PRIVATE_THREADS).toString();
 const VOICE_LOCK_BITS = SPEAK.toString();
+// A stage also stops members raising a hand, so nobody can ask to be
+// brought up to speak while it is locked.
+const STAGE_LOCK_BITS = (SPEAK | REQUEST_TO_SPEAK).toString();
 
 // Channel types: text=0, voice=2, category=4, announcement=5, thread=15, stage=13
 const TEXT_TYPES  = new Set([0, 5, 15]);
 const VOICE_TYPES = new Set([2, 13]);
+const STAGE_TYPE  = 13;
 
-function lockBitsFor(type) {
+export function lockBitsFor(type) {
+  if (type === STAGE_TYPE) return STAGE_LOCK_BITS;
   if (VOICE_TYPES.has(type)) return VOICE_LOCK_BITS;
   return TEXT_LOCK_BITS;
 }
@@ -104,7 +110,7 @@ export async function restoreChannel(client, guildId, channelId) {
       if (!ch || ch.guild_id !== guildId) return false;
       const ow = ch.permission_overwrites?.find(o => o.id === guildId);
       if (!ow) return true;
-      const lock = BigInt(TEXT_LOCK_BITS) | BigInt(VOICE_LOCK_BITS);
+      const lock = BigInt(TEXT_LOCK_BITS) | BigInt(STAGE_LOCK_BITS);
       await client.rest.put(`/channels/${channelId}/permissions/${guildId}`, {
         body: { id: guildId, type: 0, allow: ow.allow ?? '0', deny: (BigInt(ow.deny ?? '0') & ~lock).toString() },
       });
@@ -175,7 +181,8 @@ export default {
     }
 
     // lockChannel fetches the channel itself, so it uses the real channel
-    // type (voice gets Speak denied, not Send Messages) and refuses channels
+    // type (voice gets Speak denied, not Send Messages; a stage also gets
+    // Request to Speak denied) and refuses channels
     // from other servers.
     if (!await lockChannel(client, guildId, targetChannelId)) {
       return message.reply({ embeds: [Embed.danger('Could not lock that channel. It may not be in this server, or I lack Manage Channels / Manage Roles there.').toJSON()] });
