@@ -1,3 +1,4 @@
+import { fetchTwitterTimeline } from './twitterTimeline.js';
 import db from '../db.js';
 import logger from '../utils/logger.js';
 import { isGuildBlocked } from './guildBlacklist.js';
@@ -348,36 +349,17 @@ function parseJSON(json) {
   }
 }
 
-// ─── TwitterAPI.io bridge ─────────────────────────────────────────────────────
-// X/Twitter has no native RSS, and every free scraping bridge tried this
-// session (Nitter, RSSHub's Twitter route) is currently dead or blocked.
-// TwitterAPI.io is a paid, third-party-hosted API that isn't a feed format at
-// all, so it can't go through the normal fetch-and-sniff-the-format path
-// below. A feed URL of the form "twitter:<handle>" or "x:<handle>" (instead
-// of a real http(s) URL) routes here instead. Requires TWITTERAPI_KEY in
-// .env, add via `!webhook add "Name" twitter:handle #channel [interval_m]`.
+// X feeds use a paid timeline reader instead of the normal RSS parser.
 const TWITTER_BRIDGE_RE = /^(?:twitter|x):(.+)$/i;
 
 async function fetchTwitterBridgeFeed(handle) {
-  const apiKey = process.env.TWITTERAPI_KEY;
-  if (!apiKey) throw new Error('TWITTERAPI_KEY not set in .env');
-
-  const res = await fetch(
-    `https://api.twitterapi.io/twitter/user/last_tweets?userName=${encodeURIComponent(handle)}`,
-    { headers: { 'X-API-Key': apiKey }, signal: AbortSignal.timeout(10_000) }
-  );
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-
-  const data = await res.json();
-  if (data.status === 'error') throw new Error(data.message || 'TwitterAPI.io returned an error');
-
-  const tweets = data.tweets ?? [];
+  const tweets = await fetchTwitterTimeline(handle);
   return tweets.map(t => ({
     id:          `t_${t.id}`,
     title:       '',
     link:        t.url || `https://x.com/${t.author?.userName ?? handle}/status/${t.id}`,
     description: decodeHtmlEntities(t.text ?? ''),
-    embedImage:  null, // not documented in TwitterAPI.io's response schema
+    embedImage:  null,
     pubDate:     t.createdAt ?? '',
   }));
 }
