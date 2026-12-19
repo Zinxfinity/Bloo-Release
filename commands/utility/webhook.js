@@ -82,9 +82,7 @@ export default {
 
     if (sub === 'add') {
       // !webhook add <name> <url> #channel [interval_m]
-      // url also accepts twitter:<handle> or x:<handle> for X/Twitter via
-      // TwitterAPI.io (requires TWITTERAPI_KEY in .env), since X has no
-      // native RSS and free scraping bridges (Nitter, RSSHub) are unreliable.
+      // twitter:<handle> and x:<handle> use the timeline reader configured in .env.
       const parsed    = parseAddArgs(args.slice(1));
       const { name, url } = parsed;
       const channelId = parsed.rest[0]?.replace(/\D/g, '');
